@@ -1,0 +1,3106 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cohere Transcribe 2 — Local Studio</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("cohere_theme_v1");
+        var theme = saved === "light" || saved === "dark"
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <style>
+    /* Neutral Obsidian Dark Theme (zero blueish undertones) */
+    :root,
+    [data-theme="dark"] {
+      --bg: #0a0a0a;
+      --surface: #121212;
+      --surface-inset: #181818;
+      --surface-elevated: #1f1f1f;
+      --surface-hover: #262626;
+      --border: #252525;
+      --border-strong: #363636;
+      --border-focus: #525252;
+      --focus-ring: rgba(255, 255, 255, 0.07);
+      --text: #ededed;
+      --text-secondary: #a3a3a3;
+      --text-muted: #6f6f6f;
+      --accent: #f0f0f0;
+      --accent-hover: #dedede;
+      --accent-text: #0a0a0a;
+      --word-past: #737373;
+      --track-bg: #2a2a2a;
+      --track-fill: #ededed;
+      --ok: #4ade80;
+      --ok-bg: rgba(74, 222, 128, 0.09);
+      --ok-border: rgba(74, 222, 128, 0.22);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.09);
+      --warn-border: rgba(251, 191, 36, 0.24);
+      --err: #f87171;
+      --err-bg: rgba(248, 113, 113, 0.09);
+      --err-border: rgba(248, 113, 113, 0.24);
+      --toast-bg: #1c1c1c;
+      --toast-border: #333333;
+      --shadow-card: none;
+      --color-scheme: dark;
+    }
+
+    /* Clean Neutral Light Theme */
+    [data-theme="light"] {
+      --bg: #f5f5f4;
+      --surface: #ffffff;
+      --surface-inset: #f0f0ee;
+      --surface-elevated: #e8e8e6;
+      --surface-hover: #e2e2df;
+      --border: #e3e3e0;
+      --border-strong: #cfcfcb;
+      --border-focus: #8a8a86;
+      --focus-ring: rgba(0, 0, 0, 0.06);
+      --text: #141414;
+      --text-secondary: #525250;
+      --text-muted: #82827e;
+      --accent: #141414;
+      --accent-hover: #2b2b2b;
+      --accent-text: #ffffff;
+      --word-past: #8b8b87;
+      --track-bg: #dcdcd8;
+      --track-fill: #141414;
+      --ok: #15803d;
+      --ok-bg: rgba(21, 128, 61, 0.08);
+      --ok-border: rgba(21, 128, 61, 0.22);
+      --warn: #a16207;
+      --warn-bg: rgba(161, 98, 7, 0.08);
+      --warn-border: rgba(161, 98, 7, 0.22);
+      --err: #b91c1c;
+      --err-bg: rgba(185, 28, 28, 0.08);
+      --err-border: rgba(185, 28, 28, 0.22);
+      --toast-bg: #1c1c1c;
+      --toast-border: #2a2a2a;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03);
+      --color-scheme: light;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      color-scheme: var(--color-scheme);
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.18s ease, color 0.18s ease;
+    }
+
+    button, input, select, textarea {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* App Shell */
+    .app-shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 18px 20px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      color: var(--text);
+      flex-shrink: 0;
+    }
+
+    .brand-text {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .brand-title {
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+
+    .brand-tag {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface-inset);
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Server Health Pill */
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: border-color 0.15s, background-color 0.15s;
+    }
+
+    .health-pill:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-inset);
+    }
+
+    .health-pill.online {
+      color: var(--ok);
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+    }
+
+    .health-pill.offline {
+      color: var(--err);
+      background: var(--err-bg);
+      border-color: var(--err-border);
+    }
+
+    .health-pill.loading {
+      color: var(--warn);
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .health-pill.loading .status-dot {
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    /* Theme Segmented Toggle */
+    .theme-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      height: 32px;
+      gap: 2px;
+    }
+
+    .theme-btn {
+      width: 28px;
+      height: 26px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background-color 0.15s, color 0.15s;
+    }
+
+    .theme-btn:hover {
+      color: var(--text);
+    }
+
+    .theme-btn.active {
+      background: var(--surface-elevated);
+      color: var(--text);
+    }
+
+    /* Two-Column Studio Workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: 380px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 960px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Cards / Panels */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    .panel-section {
+      padding: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-section:last-child {
+      border-bottom: none;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .section-label {
+      font-size: 11.5px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+    }
+
+    .hint-pill {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 210px;
+    }
+
+    .hint-pill.cached {
+      color: var(--ok);
+    }
+
+    .hint-pill.missing {
+      color: var(--warn);
+    }
+
+    /* Form Controls */
+    .field {
+      margin-bottom: 12px;
+    }
+
+    .field:last-child {
+      margin-bottom: 0;
+    }
+
+    .field-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    .mono-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (max-width: 480px) {
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select,
+    textarea {
+      width: 100%;
+      padding: 8px 10px;
+      font-size: 13px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      color: var(--text);
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+    }
+
+    select {
+      appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+                        linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+      background-position: calc(100% - 14px) 50%, calc(100% - 10px) 50%;
+      background-size: 4px 4px, 4px 4px;
+      background-repeat: no-repeat;
+      padding-right: 28px;
+      cursor: pointer;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 112px;
+      line-height: 1.55;
+    }
+
+    input[type="text"]:focus,
+    input[type="number"]:focus,
+    select:focus,
+    textarea:focus {
+      border-color: var(--border-focus);
+      box-shadow: 0 0 0 2px var(--focus-ring);
+    }
+
+    .field-note {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 5px;
+    }
+
+    /* Dropzone */
+    .dropzone {
+      position: relative;
+      border: 1px dashed var(--border-strong);
+      border-radius: 9px;
+      background: var(--surface-inset);
+      padding: 16px 14px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background-color 0.15s;
+    }
+
+    .dropzone:hover,
+    .dropzone.dragover {
+      border-color: var(--border-focus);
+      background: var(--surface-elevated);
+    }
+
+    .dropzone.invalid {
+      border-color: var(--err);
+    }
+
+    .dropzone input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+      width: 100%;
+      height: 100%;
+    }
+
+    .dropzone-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+
+    .dropzone-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: grid;
+      place-items: center;
+      color: var(--text-secondary);
+      margin-bottom: 2px;
+    }
+
+    .dropzone-title {
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text);
+    }
+
+    .dropzone-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .file-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border-strong);
+    }
+
+    .file-info {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .file-ext {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 4px 6px;
+      border-radius: 5px;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+      flex-shrink: 0;
+    }
+
+    .file-meta {
+      min-width: 0;
+    }
+
+    .file-name {
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .file-stats {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .file-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    /* Segmented Control */
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      gap: 3px;
+    }
+
+    .seg-btn {
+      height: 30px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background-color 0.14s, color 0.14s;
+    }
+
+    .seg-btn:hover {
+      color: var(--text);
+    }
+
+    .seg-btn.active {
+      background: var(--surface-elevated);
+      color: var(--text);
+    }
+
+    [data-theme="light"] .seg-btn.active {
+      background: var(--surface);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+
+    /* Toggle Switch Rows */
+    .toggle-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      user-select: none;
+      padding: 2px 0;
+    }
+
+    .toggle-copy {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .toggle-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .toggle-desc {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .switch {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      position: absolute;
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .switch-track {
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      background: var(--track-bg);
+      border: 1px solid var(--border-strong);
+      transition: background-color 0.16s, border-color 0.16s;
+    }
+
+    .switch-track::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--text-secondary);
+      transition: transform 0.16s ease, background-color 0.16s ease;
+    }
+
+    .switch input:checked + .switch-track {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .switch input:checked + .switch-track::after {
+      transform: translateX(16px);
+      background: var(--accent-text);
+    }
+
+    .switch input:focus-visible + .switch-track {
+      box-shadow: 0 0 0 2px var(--focus-ring);
+    }
+
+    /* Range Sliders */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--track-bg);
+      outline: none;
+      cursor: pointer;
+      margin: 6px 0 2px;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: none;
+      cursor: pointer;
+      transition: transform 0.1s;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: none;
+      cursor: pointer;
+    }
+
+    /* Accordion */
+    .accordion-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      transition: color 0.14s;
+    }
+
+    .accordion-trigger:hover {
+      color: var(--text);
+    }
+
+    .accordion-chevron {
+      transition: transform 0.18s ease;
+      color: var(--text-muted);
+    }
+
+    .accordion-trigger[aria-expanded="true"] .accordion-chevron {
+      transform: rotate(180deg);
+    }
+
+    .accordion-body {
+      padding-top: 14px;
+      margin-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Buttons */
+    .action-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 38px;
+      padding: 0 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-inset);
+      color: var(--text);
+      transition: background-color 0.14s, border-color 0.14s, opacity 0.14s;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-hover);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      flex: 1;
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: var(--accent);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-danger {
+      background: var(--err-bg);
+      color: var(--err);
+      border-color: var(--err-border);
+      flex: 0 0 auto;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      opacity: 0.9;
+    }
+
+    .btn-sm {
+      height: 28px;
+      padding: 0 9px;
+      font-size: 11.5px;
+      border-radius: 6px;
+      font-weight: 550;
+    }
+
+    .btn-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      letter-spacing: 0.01em;
+    }
+
+    .btn-ttml {
+      border-color: var(--border-focus);
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      animation: spin 0.7s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Right Workspace Column */
+    .right-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    /* Status Strip */
+    .status-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      min-height: 40px;
+      flex-wrap: wrap;
+    }
+
+    .status-strip.busy {
+      border-color: var(--warn-border);
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .status-strip.success {
+      border-color: var(--ok-border);
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+
+    .status-strip.error {
+      border-color: var(--err-border);
+      background: var(--err-bg);
+      color: var(--err);
+    }
+
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .status-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.9;
+    }
+
+    /* Custom Studio Audio Deck */
+    .audio-deck {
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .scrubber-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .scrubber-wrap {
+      position: relative;
+      flex: 1;
+      height: 18px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    .scrubber-track {
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--track-bg);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .scrubber-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--track-fill);
+      border-radius: 999px;
+    }
+
+    .scrubber-input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      opacity: 0;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .time-readout {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .time-readout strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .deck-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .deck-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .play-btn {
+      width: 34px;
+      height: 30px;
+      padding: 0;
+      border-radius: 7px;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: var(--accent-text);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background-color 0.14s;
+    }
+
+    .play-btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .speed-select {
+      width: auto !important;
+      height: 28px;
+      padding: 0 22px 0 8px !important;
+      font-size: 11.5px !important;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background-position: calc(100% - 10px) 50%, calc(100% - 6px) 50%;
+    }
+
+    .autoscroll-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .autoscroll-label input {
+      accent-color: var(--accent);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    /* Output Card */
+    .output-panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 460px;
+    }
+
+    .output-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .view-tabs {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+
+    .tab-btn {
+      height: 26px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background-color 0.14s, color 0.14s;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+    }
+
+    .tab-btn.active {
+      background: var(--surface-elevated);
+      color: var(--text);
+    }
+
+    [data-theme="light"] .tab-btn.active {
+      background: var(--surface);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+
+    .output-stats {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .output-body {
+      flex: 1;
+      padding: 18px 20px;
+      overflow-y: auto;
+      max-height: 520px;
+      min-height: 300px;
+      position: relative;
+    }
+
+    /* Empty State */
+    .empty-state {
+      height: 100%;
+      min-height: 260px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 8px;
+      color: var(--text-muted);
+    }
+
+    .empty-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-inset);
+      display: grid;
+      place-items: center;
+      margin-bottom: 4px;
+      color: var(--text-muted);
+    }
+
+    .empty-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .empty-desc {
+      font-size: 12.5px;
+      max-width: 320px;
+      line-height: 1.5;
+    }
+
+    /* Interactive Words */
+    .transcript-interactive {
+      font-size: 15.5px;
+      line-height: 2;
+      letter-spacing: -0.005em;
+    }
+
+    .transcript-line {
+      margin-bottom: 8px;
+    }
+
+    .transcript-line:last-child {
+      margin-bottom: 0;
+    }
+
+    .line-ts {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-right: 10px;
+      user-select: none;
+      vertical-align: middle;
+      cursor: pointer;
+      min-width: 46px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .line-ts:hover {
+      color: var(--text);
+    }
+
+    .word-chip {
+      display: inline-block;
+      padding: 1px 4px;
+      margin: 0 1px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: background-color 0.08s, color 0.08s;
+      color: var(--text);
+    }
+
+    .word-chip:hover {
+      background: var(--surface-hover);
+    }
+
+    .word-chip.past {
+      color: var(--word-past);
+    }
+
+    .word-chip.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    .plain-view {
+      font-size: 14.5px;
+      line-height: 1.75;
+      white-space: pre-wrap;
+      color: var(--text);
+      margin: 0;
+    }
+
+    .json-view {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--text-secondary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Export Toolbar */
+    .export-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-inset);
+      flex-wrap: wrap;
+    }
+
+    .export-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .export-sep {
+      width: 1px;
+      height: 16px;
+      background: var(--border-strong);
+      margin: 0 4px;
+    }
+
+    .format-hint {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+
+    .format-hint:hover {
+      color: var(--text);
+      background: var(--surface-hover);
+    }
+
+    .kbd-strip {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 0 4px;
+    }
+
+    kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text-secondary);
+    }
+
+    /* Toast Notification */
+    .toast-host {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      z-index: 999;
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      padding: 9px 14px;
+      border-radius: 8px;
+      background: var(--toast-bg);
+      border: 1px solid var(--toast-border);
+      color: #f0f0f0;
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      animation: toast-in 0.18s ease-out;
+    }
+
+    .toast.err {
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+    }
+
+    .toast.ok {
+      border-color: rgba(74, 222, 128, 0.4);
+      color: #bbf7d0;
+    }
+
+    @keyframes toast-in {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 11v2" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 class="brand-title">Cohere Transcribe 2</h1>
+          <span class="brand-tag">Local</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" id="serverBadge" class="health-pill" title="Click to re-check local API server">
+          <span class="status-dot"></span>
+          <span id="serverBadgeText">Checking...</span>
+        </button>
+
+        <div class="theme-switch" role="group" aria-label="Color theme">
+          <button type="button" class="theme-btn" id="themeLightBtn" title="Light theme" aria-label="Light theme">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+          </button>
+          <button type="button" class="theme-btn" id="themeDarkBtn" title="Dark theme" aria-label="Dark theme">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Studio Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Controls -->
+      <aside class="panel" aria-label="Controls">
+        <!-- Model Selection -->
+        <div class="panel-section">
+          <div class="section-head">
+            <span class="section-label">Model</span>
+            <span class="hint-pill" id="modelCacheHint">Default: Nano</span>
+          </div>
+          <select id="modelSelect" aria-label="Select model">
+            <option value="CohereLabs/cohere-transcribe-2.0-nano" selected>cohere-transcribe-2.0-nano (450M · Fast)</option>
+            <option value="CohereLabs/cohere-transcribe-2.0">cohere-transcribe-2.0 (2B · High Accuracy)</option>
+          </select>
+        </div>
+
+        <!-- Audio File Dropzone -->
+        <div class="panel-section">
+          <div class="section-head">
+            <span class="section-label">Audio Source</span>
+            <span class="hint-pill">WAV, M4A, MP3, FLAC, OGG</span>
+          </div>
+
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="audioFile" accept=".wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,.mp4,.webm,audio/*" aria-label="Upload audio file" />
+            <div class="dropzone-empty">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+              </div>
+              <div class="dropzone-title">Drop audio file or click to browse</div>
+              <div class="dropzone-sub">Processed 100% locally on your machine</div>
+            </div>
+          </div>
+
+          <div class="file-card hidden" id="fileCard">
+            <div class="file-info">
+              <span class="file-ext" id="fileExt">WAV</span>
+              <div class="file-meta">
+                <div class="file-name" id="fileName">audio.wav</div>
+                <div class="file-stats" id="fileStats">0.0 MB</div>
+              </div>
+            </div>
+            <div class="file-actions">
+              <button type="button" class="icon-btn" id="replaceFileBtn" title="Replace file" aria-label="Replace file">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="clearFileBtn" title="Remove file" aria-label="Remove file">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode & Language -->
+        <div class="panel-section">
+          <div class="section-head">
+            <span class="section-label">Workflow</span>
+          </div>
+
+          <div class="field">
+            <div class="segmented" role="tablist" aria-label="Processing mode">
+              <button type="button" class="seg-btn active" id="modeTranscribeTab" role="tab" aria-selected="true">Transcribe</button>
+              <button type="button" class="seg-btn" id="modeAlignTab" role="tab" aria-selected="false">Forced Align</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="language">Language</label>
+            <select id="language">
+              <option value="auto">Auto-detect (14 languages)</option>
+              <option value="en">English (en)</option>
+              <option value="ja">Japanese (ja)</option>
+              <option value="ko">Korean (ko)</option>
+              <option value="zh">Mandarin (zh)</option>
+              <option value="vi">Vietnamese (vi)</option>
+              <option value="ar">Arabic (ar)</option>
+              <option value="de">German (de)</option>
+              <option value="fr">French (fr)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="it">Italian (it)</option>
+              <option value="pt">Portuguese (pt)</option>
+              <option value="nl">Dutch (nl)</option>
+              <option value="pl">Polish (pl)</option>
+              <option value="el">Greek (el)</option>
+            </select>
+          </div>
+
+          <!-- Transcribe-Specific Controls -->
+          <div id="transcribePane">
+            <div class="field">
+              <label class="field-label">Transcript Style</label>
+              <div class="segmented" role="group" aria-label="Transcript style">
+                <button type="button" class="seg-btn active" data-tx-mode="verbatim">Verbatim</button>
+                <button type="button" class="seg-btn" data-tx-mode="clean">Clean</button>
+              </div>
+              <select id="transcriptMode" class="hidden" aria-hidden="true">
+                <option value="verbatim">verbatim</option>
+                <option value="clean">clean</option>
+              </select>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-row" for="wordTimestamps">
+                <span class="toggle-copy">
+                  <span class="toggle-title">Word Timestamps</span>
+                  <span class="toggle-desc">Required for SRT, VTT, ASS, LRC &amp; TTML</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" id="wordTimestamps" checked />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+
+              <label class="toggle-row" for="punctuation">
+                <span class="toggle-copy">
+                  <span class="toggle-title">Auto Punctuation &amp; Casing</span>
+                  <span class="toggle-desc">Format sentences automatically</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" id="punctuation" checked />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Forced Alignment-Specific Controls -->
+          <div id="alignPane" class="hidden">
+            <div class="field">
+              <label class="field-label" for="refTranscript">
+                <span>Reference Text / Lyrics</span>
+                <span class="mono-val" id="refStats">0 lines · 0 words</span>
+              </label>
+              <textarea id="refTranscript" rows="6" placeholder="Paste the exact transcript or lyrics matching the audio.&#10;Manual line breaks are preserved in exports."></textarea>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="alignRes">Alignment Resolution</label>
+              <select id="alignRes">
+                <option value="10ms">10 ms (CTC + Boundary Head)</option>
+                <option value="80ms">80 ms (CTC Only · Faster)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced Settings -->
+        <div class="panel-section" id="advancedSection">
+          <button type="button" class="accordion-trigger" id="advToggle" aria-expanded="false" aria-controls="advBody">
+            <span>Advanced Settings</span>
+            <svg class="accordion-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+
+          <div class="accordion-body hidden" id="advBody">
+            <div class="field">
+              <label class="field-label" for="apiBase">Local API Base URL</label>
+              <input type="text" id="apiBase" value="http://127.0.0.1:8000" />
+            </div>
+
+            <div class="grid-2 field">
+              <div>
+                <label class="field-label" for="timestampRes">Timestamp Precision</label>
+                <select id="timestampRes">
+                  <option value="10ms">10 ms (High)</option>
+                  <option value="80ms">80 ms (Fast)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="maxTokens">Max Tokens / 30s</label>
+                <input type="number" id="maxTokens" value="512" min="64" max="4096" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="numBeams">
+                <span>Beam Size</span>
+                <span class="mono-val" id="valBeams">1</span>
+              </label>
+              <input type="range" id="numBeams" min="1" max="5" step="1" value="1" />
+              <div class="field-note" id="beamHint">Uses beam 1 automatically while Word Timestamps is enabled.</div>
+            </div>
+
+            <div class="grid-2 field">
+              <div>
+                <label class="field-label" for="temperature">
+                  <span>Temperature</span>
+                  <span class="mono-val" id="valTemp">0.0</span>
+                </label>
+                <input type="range" id="temperature" min="0" max="1" step="0.1" value="0" />
+              </div>
+              <div>
+                <label class="field-label" for="repPenalty">
+                  <span>Repetition</span>
+                  <span class="mono-val" id="valRep">1.00</span>
+                </label>
+                <input type="range" id="repPenalty" min="1.0" max="1.5" step="0.05" value="1.0" />
+              </div>
+            </div>
+
+            <div class="grid-2 field">
+              <div>
+                <label class="field-label" for="linePauseGap">
+                  <span>Line Pause</span>
+                  <span class="mono-val" id="valPause">0.6s</span>
+                </label>
+                <input type="range" id="linePauseGap" min="0.2" max="2.0" step="0.1" value="0.6" />
+              </div>
+              <div>
+                <label class="field-label" for="maxWordsLine">Max Words / Line</label>
+                <input type="number" id="maxWordsLine" value="10" min="3" max="30" />
+              </div>
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; margin-top:4px;">
+              <button type="button" class="btn btn-sm" id="resetBtn">Reset Defaults</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Primary Action Footer -->
+        <div class="panel-section">
+          <div class="action-bar">
+            <button type="button" id="runBtn" class="btn btn-primary">
+              <span id="runSpinner" class="spinner hidden"></span>
+              <span id="runLabel">Start Transcription</span>
+            </button>
+            <button type="button" id="cancelBtn" class="btn btn-danger hidden">Cancel</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Column: Player, Output & Export -->
+      <section class="right-col" aria-label="Transcript Workspace">
+        <!-- Status Banner -->
+        <div class="status-strip" id="statusStrip">
+          <div class="status-left">
+            <span id="statusSpinner" class="spinner hidden"></span>
+            <span id="statusText">Load an audio file and run transcription or forced alignment.</span>
+          </div>
+          <div class="status-meta" id="statusMeta"></div>
+        </div>
+
+        <!-- Hidden native audio engine + Custom Studio Deck -->
+        <audio id="audioPreview" preload="metadata"></audio>
+
+        <div class="audio-deck hidden" id="audioDeck">
+          <div class="scrubber-row">
+            <span class="time-readout"><strong id="currentTimeLabel">00:00.000</strong> / <span id="durationLabel">00:00.000</span></span>
+            <div class="scrubber-wrap">
+              <div class="scrubber-track">
+                <div class="scrubber-fill" id="scrubberFill"></div>
+              </div>
+              <input type="range" class="scrubber-input" id="scrubberInput" min="0" max="100" step="0.01" value="0" aria-label="Seek audio position" />
+            </div>
+          </div>
+
+          <div class="deck-controls">
+            <div class="deck-group">
+              <button type="button" class="play-btn" id="playPauseBtn" title="Play / Pause (Space)" aria-label="Play or pause">
+                <svg id="playIcon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                  <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                </svg>
+                <svg id="pauseIcon" class="hidden" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+                  <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+                </svg>
+              </button>
+              <button type="button" class="btn btn-sm btn-mono" id="skipBackBtn" title="Back 2s (Left Arrow)">-2s</button>
+              <button type="button" class="btn btn-sm btn-mono" id="skipFwdBtn" title="Forward 2s (Right Arrow)">+2s</button>
+              <select id="speedSelect" class="speed-select" title="Playback speed" aria-label="Playback speed">
+                <option value="0.5">0.5x</option>
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1.0x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2.0x</option>
+              </select>
+            </div>
+
+            <div class="deck-group">
+              <label class="autoscroll-label">
+                <input type="checkbox" id="showLineTs" />
+                Timestamps
+              </label>
+              <label class="autoscroll-label" style="margin-left:6px;">
+                <input type="checkbox" id="autoScroll" checked />
+                Auto-scroll
+              </label>
+              <button type="button" class="icon-btn" id="muteBtn" title="Mute / Unmute" aria-label="Mute or unmute" style="margin-left:2px;">
+                <svg id="volIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                </svg>
+                <svg id="mutedIcon" class="hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <line x1="23" y1="9" x2="17" y2="15"></line>
+                  <line x1="17" y1="9" x2="23" y2="15"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Output & Export Panel -->
+        <div class="panel output-panel">
+          <div class="output-topbar">
+            <div class="view-tabs" role="tablist" aria-label="Output view">
+              <button type="button" class="tab-btn active" data-view="interactive" role="tab" aria-selected="true">Interactive</button>
+              <button type="button" class="tab-btn" data-view="plain" role="tab" aria-selected="false">Plain Text</button>
+              <button type="button" class="tab-btn" data-view="json" role="tab" aria-selected="false">JSON</button>
+            </div>
+
+            <div class="output-stats" id="outputStats">Ready</div>
+          </div>
+
+          <div class="output-body" id="outputBody">
+            <div class="empty-state" id="emptyState">
+              <div class="empty-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" y1="19" x2="12" y2="23"></line>
+                  <line x1="8" y1="23" x2="16" y2="23"></line>
+                </svg>
+              </div>
+              <div class="empty-title">No transcript yet</div>
+              <div class="empty-desc">Upload an audio file on the left, then click Start Transcription or switch to Forced Align to sync lyrics.</div>
+            </div>
+
+            <div id="interactiveView" class="transcript-interactive hidden"></div>
+            <pre id="plainView" class="plain-view hidden"></pre>
+            <pre id="jsonView" class="json-view hidden"></pre>
+          </div>
+
+          <div class="export-footer">
+            <div class="export-row">
+              <button type="button" class="btn btn-sm" id="copyBtn">Copy</button>
+              <button type="button" class="btn btn-sm btn-mono" id="dlTxtBtn">.TXT</button>
+              <button type="button" class="btn btn-sm btn-mono" id="dlJsonBtn">.JSON</button>
+              <span class="export-sep" aria-hidden="true"></span>
+              <button type="button" class="btn btn-sm btn-mono" id="dlSrtBtn">.SRT</button>
+              <button type="button" class="btn btn-sm btn-mono" id="dlVttBtn">.VTT</button>
+              <button type="button" class="btn btn-sm btn-mono" id="dlAssBtn">.ASS</button>
+              <span class="export-sep" aria-hidden="true"></span>
+              <button type="button" class="btn btn-sm btn-mono" id="dlLrcBtn">.LRC</button>
+              <button type="button" class="btn btn-sm btn-mono" id="dlElrcBtn">.ELRC</button>
+              <button type="button" class="btn btn-sm btn-mono btn-ttml" id="dlTtmlBtn">.TTML</button>
+            </div>
+
+            <button type="button" class="format-hint" id="lineBreakHintBtn" title="Adjust line-break settings in Advanced Settings">
+              0.6s · 10w/line
+            </button>
+          </div>
+        </div>
+
+        <div class="kbd-strip">
+          <span><kbd>Space</kbd> Play / Pause</span>
+          <span><kbd>←</kbd> <kbd>→</kbd> Seek ±2s</span>
+          <span>Click any word to jump</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    const els = {
+      themeLightBtn: $("themeLightBtn"),
+      themeDarkBtn: $("themeDarkBtn"),
+      serverBadge: $("serverBadge"),
+      serverBadgeText: $("serverBadgeText"),
+      modelSelect: $("modelSelect"),
+      modelCacheHint: $("modelCacheHint"),
+      dropzone: $("dropzone"),
+      audioFile: $("audioFile"),
+      fileCard: $("fileCard"),
+      fileExt: $("fileExt"),
+      fileName: $("fileName"),
+      fileStats: $("fileStats"),
+      replaceFileBtn: $("replaceFileBtn"),
+      clearFileBtn: $("clearFileBtn"),
+      modeTranscribeTab: $("modeTranscribeTab"),
+      modeAlignTab: $("modeAlignTab"),
+      transcribePane: $("transcribePane"),
+      alignPane: $("alignPane"),
+      language: $("language"),
+      transcriptMode: $("transcriptMode"),
+      wordTimestamps: $("wordTimestamps"),
+      punctuation: $("punctuation"),
+      refTranscript: $("refTranscript"),
+      refStats: $("refStats"),
+      alignRes: $("alignRes"),
+      advToggle: $("advToggle"),
+      advBody: $("advBody"),
+      apiBase: $("apiBase"),
+      timestampRes: $("timestampRes"),
+      maxTokens: $("maxTokens"),
+      numBeams: $("numBeams"),
+      beamHint: $("beamHint"),
+      temperature: $("temperature"),
+      repPenalty: $("repPenalty"),
+      linePauseGap: $("linePauseGap"),
+      maxWordsLine: $("maxWordsLine"),
+      valBeams: $("valBeams"),
+      valTemp: $("valTemp"),
+      valRep: $("valRep"),
+      valPause: $("valPause"),
+      resetBtn: $("resetBtn"),
+      runBtn: $("runBtn"),
+      runSpinner: $("runSpinner"),
+      runLabel: $("runLabel"),
+      cancelBtn: $("cancelBtn"),
+      statusStrip: $("statusStrip"),
+      statusSpinner: $("statusSpinner"),
+      statusText: $("statusText"),
+      statusMeta: $("statusMeta"),
+      audioPreview: $("audioPreview"),
+      audioDeck: $("audioDeck"),
+      currentTimeLabel: $("currentTimeLabel"),
+      durationLabel: $("durationLabel"),
+      scrubberFill: $("scrubberFill"),
+      scrubberInput: $("scrubberInput"),
+      playPauseBtn: $("playPauseBtn"),
+      playIcon: $("playIcon"),
+      pauseIcon: $("pauseIcon"),
+      skipBackBtn: $("skipBackBtn"),
+      skipFwdBtn: $("skipFwdBtn"),
+      speedSelect: $("speedSelect"),
+      showLineTs: $("showLineTs"),
+      autoScroll: $("autoScroll"),
+      muteBtn: $("muteBtn"),
+      volIcon: $("volIcon"),
+      mutedIcon: $("mutedIcon"),
+      outputStats: $("outputStats"),
+      outputBody: $("outputBody"),
+      emptyState: $("emptyState"),
+      interactiveView: $("interactiveView"),
+      plainView: $("plainView"),
+      jsonView: $("jsonView"),
+      copyBtn: $("copyBtn"),
+      dlTxtBtn: $("dlTxtBtn"),
+      dlJsonBtn: $("dlJsonBtn"),
+      dlSrtBtn: $("dlSrtBtn"),
+      dlVttBtn: $("dlVttBtn"),
+      dlAssBtn: $("dlAssBtn"),
+      dlLrcBtn: $("dlLrcBtn"),
+      dlElrcBtn: $("dlElrcBtn"),
+      dlTtmlBtn: $("dlTtmlBtn"),
+      lineBreakHintBtn: $("lineBreakHintBtn"),
+      toastHost: $("toastHost"),
+    };
+
+    const STORAGE_KEY = "cohere_nano_settings_v4";
+    const THEME_KEY = "cohere_theme_v1";
+
+    let abortController = null;
+    let lastResultJson = null;
+    let wordElements = [];
+    let rafId = null;
+    let elapsedTimer = null;
+    let activeAudioUrl = null;
+    let activeMode = "transcribe";
+    let activeView = "interactive";
+    let isBusy = false;
+    let isScrubbing = false;
+    let cachedModelsMap = {};
+
+    function applyTheme(theme) {
+      const target = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", target);
+      try {
+        localStorage.setItem(THEME_KEY, target);
+      } catch (e) {}
+      els.themeLightBtn.classList.toggle("active", target === "light");
+      els.themeDarkBtn.classList.toggle("active", target === "dark");
+    }
+
+    els.themeLightBtn.addEventListener("click", () => applyTheme("light"));
+    els.themeDarkBtn.addEventListener("click", () => applyTheme("dark"));
+    applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+
+    function showToast(message, type = "") {
+      const toast = document.createElement("div");
+      toast.className = `toast ${type}`.trim();
+      toast.textContent = message;
+      els.toastHost.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = "0";
+        toast.style.transition = "opacity 0.18s ease";
+        setTimeout(() => toast.remove(), 200);
+      }, 2800);
+    }
+
+    function loadSettings() {
+      let saved = {};
+      try {
+        saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+      } catch (e) {
+        saved = {};
+      }
+
+      if (saved.apiBase) {
+        els.apiBase.value = saved.apiBase;
+      } else if (window.location.protocol.startsWith("http") && window.location.port === "8000") {
+        els.apiBase.value = window.location.origin;
+      }
+
+      if (saved.modelSelect) els.modelSelect.value = saved.modelSelect;
+      if (saved.language) els.language.value = saved.language;
+      if (saved.transcriptMode) els.transcriptMode.value = saved.transcriptMode;
+      if (saved.wordTimestamps !== undefined) els.wordTimestamps.checked = saved.wordTimestamps;
+      if (saved.punctuation !== undefined) els.punctuation.checked = saved.punctuation;
+      if (saved.timestampRes) els.timestampRes.value = saved.timestampRes;
+      if (saved.numBeams) els.numBeams.value = saved.numBeams;
+      if (saved.temperature !== undefined) els.temperature.value = saved.temperature;
+      if (saved.repPenalty) els.repPenalty.value = saved.repPenalty;
+      if (saved.maxTokens) els.maxTokens.value = saved.maxTokens;
+      if (saved.linePauseGap) els.linePauseGap.value = saved.linePauseGap;
+      if (saved.maxWordsLine) els.maxWordsLine.value = saved.maxWordsLine;
+      if (saved.alignRes) els.alignRes.value = saved.alignRes;
+      if (saved.showLineTs !== undefined) els.showLineTs.checked = saved.showLineTs;
+      if (saved.uiMode === "align" || saved.uiMode === "transcribe") {
+        setWorkflowMode(saved.uiMode, false);
+      }
+
+      syncTxModeButtons();
+      syncLabels();
+    }
+
+    function saveSettings() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          apiBase: els.apiBase.value.trim(),
+          modelSelect: els.modelSelect.value,
+          language: els.language.value,
+          transcriptMode: els.transcriptMode.value,
+          wordTimestamps: els.wordTimestamps.checked,
+          punctuation: els.punctuation.checked,
+          timestampRes: els.timestampRes.value,
+          numBeams: els.numBeams.value,
+          temperature: els.temperature.value,
+          repPenalty: els.repPenalty.value,
+          maxTokens: els.maxTokens.value,
+          linePauseGap: els.linePauseGap.value,
+          maxWordsLine: els.maxWordsLine.value,
+          alignRes: els.alignRes.value,
+          showLineTs: els.showLineTs.checked,
+          uiMode: activeMode,
+        }));
+      } catch (e) {}
+      syncLabels();
+    }
+
+    function syncLabels() {
+      els.valBeams.textContent = els.numBeams.value;
+      els.valTemp.textContent = parseFloat(els.temperature.value).toFixed(1);
+      els.valRep.textContent = parseFloat(els.repPenalty.value).toFixed(2);
+      const pauseStr = parseFloat(els.linePauseGap.value).toFixed(1) + "s";
+      els.valPause.textContent = pauseStr;
+      const maxW = parseInt(els.maxWordsLine.value, 10) || 10;
+      els.lineBreakHintBtn.textContent = `${pauseStr} · ${maxW}w/line`;
+      els.beamHint.classList.toggle("hidden", !els.wordTimestamps.checked);
+    }
+
+    function syncTxModeButtons() {
+      const current = els.transcriptMode.value;
+      document.querySelectorAll("[data-tx-mode]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.txMode === current);
+      });
+    }
+
+    document.querySelectorAll("[data-tx-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        els.transcriptMode.value = btn.dataset.txMode;
+        syncTxModeButtons();
+        saveSettings();
+      });
+    });
+
+    [
+      "apiBase", "language", "transcriptMode", "wordTimestamps", "punctuation",
+      "timestampRes", "numBeams", "temperature", "repPenalty", "maxTokens",
+      "linePauseGap", "maxWordsLine", "alignRes"
+    ].forEach((id) => els[id].addEventListener("input", saveSettings));
+
+    els.apiBase.addEventListener("change", checkHealth);
+
+    els.linePauseGap.addEventListener("input", () => {
+      if (lastResultJson) renderOutput(lastResultJson);
+    });
+    els.maxWordsLine.addEventListener("input", () => {
+      if (lastResultJson) renderOutput(lastResultJson);
+    });
+    els.showLineTs.addEventListener("change", () => {
+      saveSettings();
+      if (lastResultJson) renderOutput(lastResultJson);
+    });
+
+    function setWorkflowMode(mode, persist = true) {
+      activeMode = mode === "align" ? "align" : "transcribe";
+      const isAlign = activeMode === "align";
+
+      els.modeTranscribeTab.classList.toggle("active", !isAlign);
+      els.modeTranscribeTab.setAttribute("aria-selected", String(!isAlign));
+      els.modeAlignTab.classList.toggle("active", isAlign);
+      els.modeAlignTab.setAttribute("aria-selected", String(isAlign));
+
+      els.transcribePane.classList.toggle("hidden", isAlign);
+      els.alignPane.classList.toggle("hidden", !isAlign);
+      els.runLabel.textContent = isAlign ? "Run Forced Alignment" : "Start Transcription";
+
+      if (persist) saveSettings();
+    }
+
+    els.modeTranscribeTab.addEventListener("click", () => setWorkflowMode("transcribe"));
+    els.modeAlignTab.addEventListener("click", () => setWorkflowMode("align"));
+
+    function setAccordionOpen(open) {
+      els.advToggle.setAttribute("aria-expanded", String(open));
+      els.advBody.classList.toggle("hidden", !open);
+    }
+
+    els.advToggle.addEventListener("click", () => {
+      const isOpen = els.advToggle.getAttribute("aria-expanded") === "true";
+      setAccordionOpen(!isOpen);
+    });
+
+    els.lineBreakHintBtn.addEventListener("click", () => {
+      setAccordionOpen(true);
+      els.linePauseGap.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+
+    els.refTranscript.addEventListener("input", () => {
+      const val = els.refTranscript.value;
+      const lines = val.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+      const words = val.trim() ? val.trim().split(/\s+/).length : 0;
+      els.refStats.textContent = `${lines} ${lines === 1 ? "line" : "lines"} · ${words} ${words === 1 ? "word" : "words"}`;
+    });
+
+    els.resetBtn.addEventListener("click", () => {
+      els.timestampRes.value = "10ms";
+      els.numBeams.value = 1;
+      els.temperature.value = 0;
+      els.repPenalty.value = 1.0;
+      els.maxTokens.value = 512;
+      els.linePauseGap.value = 0.6;
+      els.maxWordsLine.value = 10;
+      saveSettings();
+      if (lastResultJson) renderOutput(lastResultJson);
+      showToast("Advanced settings reset to defaults.");
+    });
+
+    function setStatus(text, state = "", meta = "") {
+      els.statusStrip.className = `status-strip ${state}`.trim();
+      els.statusText.textContent = text;
+      els.statusMeta.textContent = meta;
+      els.statusSpinner.classList.toggle("hidden", state !== "busy");
+    }
+
+    function setBusy(busy, busyLabel = "") {
+      isBusy = busy;
+      els.runBtn.disabled = busy;
+      els.modelSelect.disabled = busy;
+      els.runSpinner.classList.toggle("hidden", !busy);
+      els.cancelBtn.classList.toggle("hidden", !busy);
+      if (busy && busyLabel) {
+        els.runLabel.textContent = busyLabel;
+      } else {
+        els.runLabel.textContent = activeMode === "align" ? "Run Forced Alignment" : "Start Transcription";
+      }
+      if (!busy) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+    }
+
+    function startElapsedTimer(prefix) {
+      const t0 = performance.now();
+      clearInterval(elapsedTimer);
+      setStatus(prefix, "busy", "0.0s");
+      elapsedTimer = setInterval(() => {
+        const s = ((performance.now() - t0) / 1000).toFixed(1);
+        els.statusMeta.textContent = `${s}s`;
+      }, 100);
+      return t0;
+    }
+
+    function getBaseUrl() {
+      return els.apiBase.value.trim().replace(/\/+$/, "");
+    }
+
+    function updateModelHint() {
+      const selected = els.modelSelect.value;
+      const info = cachedModelsMap[selected];
+      els.modelCacheHint.className = "hint-pill";
+      if (info) {
+        if (info.cached) {
+          els.modelCacheHint.textContent = "Cached locally";
+          els.modelCacheHint.classList.add("cached");
+        } else {
+          els.modelCacheHint.textContent = "Not downloaded";
+          els.modelCacheHint.classList.add("missing");
+        }
+      } else {
+        els.modelCacheHint.textContent = selected.includes("nano") ? "Main / Fast" : "2B Model";
+      }
+    }
+
+    async function checkHealth() {
+      const base = getBaseUrl();
+      els.serverBadge.className = "health-pill loading";
+      els.serverBadgeText.textContent = "Checking...";
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+
+      try {
+        const res = await fetch(`${base}/health`, { signal: controller.signal });
+        const data = await res.json();
+        if (Array.isArray(data.available_models)) {
+          cachedModelsMap = {};
+          data.available_models.forEach((m) => { cachedModelsMap[m.id] = m; });
+          updateModelHint();
+        }
+        if (res.ok && data.status === "ready") {
+          const shortName = (data.model || "").includes("nano") ? "Nano" : "2B";
+          const netMode = data.offline ? "Offline" : "Online";
+          els.serverBadge.className = "health-pill online";
+          els.serverBadgeText.textContent = `${netMode} · ${shortName} (${data.device})`;
+        } else {
+          els.serverBadge.className = "health-pill loading";
+          els.serverBadgeText.textContent = "Loading Model...";
+        }
+      } catch (err) {
+        els.serverBadge.className = "health-pill offline";
+        els.serverBadgeText.textContent = "API Offline";
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    els.serverBadge.addEventListener("click", checkHealth);
+
+    els.modelSelect.addEventListener("change", async () => {
+      saveSettings();
+      updateModelHint();
+      const targetModel = els.modelSelect.value;
+      els.serverBadge.className = "health-pill loading";
+      els.serverBadgeText.textContent = "Switching...";
+      setBusy(true, "Loading Model...");
+      startElapsedTimer(`Loading ${targetModel}...`);
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/models/switch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: targetModel }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to switch model.");
+        setStatus(`Active model ready: ${data.model}`, "success", data.device);
+        showToast(`Switched to ${data.model.includes("nano") ? "Nano" : "2B"} (${data.device})`, "ok");
+        await checkHealth();
+      } catch (err) {
+        setStatus(`Model switch error: ${err.message}`, "error");
+        showToast(err.message, "err");
+        await checkHealth();
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    function formatFileSize(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function applySelectedFile(file) {
+      if (!file) {
+        if (activeAudioUrl) {
+          URL.revokeObjectURL(activeAudioUrl);
+          activeAudioUrl = null;
+        }
+        els.audioPreview.removeAttribute("src");
+        els.audioPreview.load();
+        els.dropzone.classList.remove("hidden", "invalid");
+        els.fileCard.classList.add("hidden");
+        els.audioDeck.classList.add("hidden");
+        return;
+      }
+
+      if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
+      activeAudioUrl = URL.createObjectURL(file);
+      els.audioPreview.src = activeAudioUrl;
+      els.audioPreview.playbackRate = parseFloat(els.speedSelect.value) || 1;
+
+      const ext = (file.name.includes(".") ? file.name.split(".").pop() : "AUD").toUpperCase().slice(0, 5);
+      els.fileExt.textContent = ext;
+      els.fileName.textContent = file.name;
+      els.fileName.title = file.name;
+      els.fileStats.textContent = formatFileSize(file.size);
+
+      els.dropzone.classList.add("hidden");
+      els.dropzone.classList.remove("invalid");
+      els.fileCard.classList.remove("hidden");
+      els.audioDeck.classList.remove("hidden");
+      els.scrubberFill.style.width = "0%";
+      els.scrubberInput.value = 0;
+      els.currentTimeLabel.textContent = "00:00.000";
+      els.durationLabel.textContent = "00:00.000";
+    }
+
+    els.audioFile.addEventListener("change", () => {
+      applySelectedFile(els.audioFile.files[0] || null);
+    });
+
+    els.replaceFileBtn.addEventListener("click", () => els.audioFile.click());
+    els.clearFileBtn.addEventListener("click", () => {
+      els.audioFile.value = "";
+      applySelectedFile(null);
+    });
+
+    ["dragenter", "dragover"].forEach((evt) => {
+      els.dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        els.dropzone.classList.add("dragover");
+      });
+    });
+
+    ["dragleave", "drop"].forEach((evt) => {
+      els.dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        els.dropzone.classList.remove("dragover");
+      });
+    });
+
+    els.dropzone.addEventListener("drop", (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length > 0) {
+        const dt = new DataTransfer();
+        dt.items.add(files[0]);
+        els.audioFile.files = dt.files;
+        applySelectedFile(files[0]);
+      }
+    });
+
+    function formatReadout(sec) {
+      const totalMs = Math.round(Math.max(0, sec || 0) * 1000);
+      const ms = totalMs % 1000;
+      const totalSec = Math.floor(totalMs / 1000);
+      const s = totalSec % 60;
+      const m = Math.floor(totalSec / 60);
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
+    }
+
+    function updateScrubberUI(t, dur) {
+      els.currentTimeLabel.textContent = formatReadout(t);
+      const pct = dur > 0 ? Math.min(100, (t / dur) * 100) : 0;
+      els.scrubberFill.style.width = `${pct}%`;
+      if (!isScrubbing && dur > 0) {
+        els.scrubberInput.value = t;
+      }
+    }
+
+    function updateSyncHighlight() {
+      const t = els.audioPreview.currentTime || 0;
+      const dur = els.audioPreview.duration || 0;
+      updateScrubberUI(t, dur);
+
+      let activeEl = null;
+      for (let i = 0; i < wordElements.length; i++) {
+        const item = wordElements[i];
+        const isActive = t >= item.start && t <= item.end;
+        const isPast = t > item.end;
+        item.el.classList.toggle("active", isActive);
+        item.el.classList.toggle("past", isPast && !isActive);
+        if (isActive) activeEl = item.el;
+      }
+
+      if (activeEl && els.autoScroll.checked && activeView === "interactive") {
+        const body = els.outputBody;
+        const bodyRect = body.getBoundingClientRect();
+        const elRect = activeEl.getBoundingClientRect();
+        if (elRect.top < bodyRect.top + 32 || elRect.bottom > bodyRect.bottom - 32) {
+          const targetTop = body.scrollTop + (elRect.top - bodyRect.top) - body.clientHeight * 0.35;
+          body.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+        }
+      }
+
+      if (!els.audioPreview.paused) {
+        rafId = requestAnimationFrame(updateSyncHighlight);
+      }
+    }
+
+    els.audioPreview.addEventListener("loadedmetadata", () => {
+      const dur = els.audioPreview.duration || 0;
+      els.scrubberInput.max = dur;
+      els.durationLabel.textContent = formatReadout(dur);
+      const file = els.audioFile.files[0];
+      if (file) {
+        els.fileStats.textContent = `${formatFileSize(file.size)} · ${formatReadout(dur).slice(0, 5)}`;
+      }
+    });
+
+    els.audioPreview.addEventListener("play", () => {
+      els.playIcon.classList.add("hidden");
+      els.pauseIcon.classList.remove("hidden");
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(updateSyncHighlight);
+    });
+
+    els.audioPreview.addEventListener("pause", () => {
+      els.playIcon.classList.remove("hidden");
+      els.pauseIcon.classList.add("hidden");
+      cancelAnimationFrame(rafId);
+    });
+
+    els.audioPreview.addEventListener("ended", () => {
+      els.playIcon.classList.remove("hidden");
+      els.pauseIcon.classList.add("hidden");
+      cancelAnimationFrame(rafId);
+      updateSyncHighlight();
+    });
+
+    els.audioPreview.addEventListener("seeked", updateSyncHighlight);
+
+    els.scrubberInput.addEventListener("input", () => {
+      isScrubbing = true;
+      const val = parseFloat(els.scrubberInput.value) || 0;
+      const dur = els.audioPreview.duration || 0;
+      updateScrubberUI(val, dur);
+    });
+
+    els.scrubberInput.addEventListener("change", () => {
+      els.audioPreview.currentTime = parseFloat(els.scrubberInput.value) || 0;
+      isScrubbing = false;
+      updateSyncHighlight();
+    });
+
+    function togglePlay() {
+      if (!els.audioPreview.src) return;
+      if (els.audioPreview.paused) els.audioPreview.play();
+      else els.audioPreview.pause();
+    }
+
+    els.playPauseBtn.addEventListener("click", togglePlay);
+    els.skipBackBtn.addEventListener("click", () => {
+      els.audioPreview.currentTime = Math.max(0, (els.audioPreview.currentTime || 0) - 2);
+    });
+    els.skipFwdBtn.addEventListener("click", () => {
+      els.audioPreview.currentTime = Math.min(els.audioPreview.duration || 0, (els.audioPreview.currentTime || 0) + 2);
+    });
+    els.speedSelect.addEventListener("change", () => {
+      els.audioPreview.playbackRate = parseFloat(els.speedSelect.value) || 1;
+    });
+    els.muteBtn.addEventListener("click", () => {
+      els.audioPreview.muted = !els.audioPreview.muted;
+      els.volIcon.classList.toggle("hidden", els.audioPreview.muted);
+      els.mutedIcon.classList.toggle("hidden", !els.audioPreview.muted);
+    });
+
+    document.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (!els.audioPreview.src) return;
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.code === "ArrowLeft") {
+        e.preventDefault();
+        els.audioPreview.currentTime = Math.max(0, (els.audioPreview.currentTime || 0) - 2);
+      } else if (e.code === "ArrowRight") {
+        e.preventDefault();
+        els.audioPreview.currentTime = Math.min(els.audioPreview.duration || 0, (els.audioPreview.currentTime || 0) + 2);
+      }
+    });
+
+    function setOutputView(view) {
+      activeView = view;
+      document.querySelectorAll("[data-view]").forEach((btn) => {
+        const active = btn.dataset.view === view;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", String(active));
+      });
+      if (!lastResultJson) return;
+      els.interactiveView.classList.toggle("hidden", view !== "interactive");
+      els.plainView.classList.toggle("hidden", view !== "plain");
+      els.jsonView.classList.toggle("hidden", view !== "json");
+    }
+
+    document.querySelectorAll("[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => setOutputView(btn.dataset.view));
+    });
+
+    function stripXmlInvalidChars(str) {
+      // Remove XML 1.0 illegal control characters and noncharacters
+      return String(str ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "");
+    }
+
+    function escapeXml(str) {
+      return stripXmlInvalidChars(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&apos;");
+    }
+
+    function pad2(n) { return String(Math.floor(n)).padStart(2, "0"); }
+    function pad3(n) { return String(Math.floor(n)).padStart(3, "0"); }
+
+    function toMs(sec) {
+      if (!Number.isFinite(sec)) return 0;
+      return Math.max(0, Math.round(sec * 1000));
+    }
+
+    function formatTtmlMs(totalMs) {
+      const safe = Math.max(0, Math.round(totalMs || 0));
+      const ms = safe % 1000;
+      const totalSec = Math.floor(safe / 1000);
+      const s = totalSec % 60;
+      const m = Math.floor(totalSec / 60) % 60;
+      const h = Math.floor(totalSec / 3600);
+      return `${pad2(h)}:${pad2(m)}:${pad2(s)}.${pad3(ms)}`;
+    }
+
+    function formatTtmlTime(sec) {
+      return formatTtmlMs(toMs(sec));
+    }
+
+    function formatSrtTime(sec) {
+      return formatTtmlTime(sec).replace(".", ",");
+    }
+
+    function formatAssTime(sec) {
+      const totalCs = Math.round(Math.max(0, sec || 0) * 100);
+      const cs = totalCs % 100;
+      const totalSec = Math.floor(totalCs / 100);
+      const s = totalSec % 60;
+      const m = Math.floor(totalSec / 60) % 60;
+      const h = Math.floor(totalSec / 3600);
+      return `${h}:${pad2(m)}:${pad2(s)}.${pad2(cs)}`;
+    }
+
+    function formatLrcTime(sec) {
+      const totalCs = Math.round(Math.max(0, sec || 0) * 100);
+      const cs = totalCs % 100;
+      const totalSec = Math.floor(totalCs / 100);
+      const s = totalSec % 60;
+      const m = Math.floor(totalSec / 60);
+      return `${pad2(m)}:${pad2(s)}.${pad2(cs)}`;
+    }
+
+    function formatLrcLength(sec) {
+      const totalSec = Math.max(1, Math.round(sec));
+      const s = totalSec % 60;
+      const m = Math.floor(totalSec / 60);
+      return `${pad2(m)}:${pad2(s)}`;
+    }
+
+    function formatCompactStamp(sec) {
+      const totalSec = Math.floor(Math.max(0, sec || 0));
+      return `${pad2(Math.floor(totalSec / 60))}:${pad2(totalSec % 60)}`;
+    }
+
+    function groupWordsIntoSections(words, mode, rawText) {
+      if (!words || !words.length) return [];
+
+      // Preserve manual line breaks and blank-line stanza breaks in Forced Alignment mode
+      if (mode === "align" && rawText && rawText.includes("\n")) {
+        const rawParagraphs = rawText.split(/\r?\n[ \t]*\r?\n+/);
+        const sections = [];
+        let idx = 0;
+        for (const para of rawParagraphs) {
+          const refLines = para.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          const sectionLines = [];
+          for (const refLine of refLines) {
+            const count = refLine.split(/\s+/).filter(Boolean).length;
+            const slice = words.slice(idx, idx + count);
+            if (slice.length) sectionLines.push(slice);
+            idx += count;
+          }
+          if (sectionLines.length) sections.push(sectionLines);
+        }
+        if (idx < words.length) {
+          const leftover = words.slice(idx);
+          if (sections.length) {
+            sections[sections.length - 1].push(leftover);
+          } else {
+            sections.push([leftover]);
+          }
+        }
+        return sections;
+      }
+
+      const pauseGap = parseFloat(els.linePauseGap.value) || 0.6;
+      const maxWords = parseInt(els.maxWordsLine.value, 10) || 10;
+      const sectionGap = Math.max(pauseGap * 3, 2.5);
+      const sections = [];
+      let currentSection = [];
+      let currentLine = [];
+
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        const prev = currentLine[currentLine.length - 1];
+        if (prev) {
+          const gap = (w.start || 0) - (prev.end || 0);
+          if (gap > pauseGap || currentLine.length >= maxWords) {
+            currentSection.push(currentLine);
+            currentLine = [];
+            if (gap >= sectionGap) {
+              sections.push(currentSection);
+              currentSection = [];
+            }
+          }
+        }
+        currentLine.push(w);
+      }
+      if (currentLine.length) currentSection.push(currentLine);
+      if (currentSection.length) sections.push(currentSection);
+      return sections;
+    }
+
+    function groupWordsIntoLines(words, mode, rawText) {
+      return groupWordsIntoSections(words, mode, rawText).flat();
+    }
+
+    function baseName(filename) {
+      return (filename || "transcript").replace(/\.[^/.]+$/, "");
+    }
+
+    function generateSRT(data) {
+      const lines = groupWordsIntoLines(data.words || [], data.mode, data.text);
+      return lines.map((line, i) => {
+        const start = formatSrtTime(line[0].start);
+        const end = formatSrtTime(line[line.length - 1].end);
+        const text = line.map((w) => w.word).join(" ");
+        return `${i + 1}\n${start} --> ${end}\n${text}`;
+      }).join("\n\n") + "\n";
+    }
+
+    function generateVTT(data) {
+      const lines = groupWordsIntoLines(data.words || [], data.mode, data.text);
+      const body = lines.map((line) => {
+        const start = formatTtmlTime(line[0].start);
+        const end = formatTtmlTime(line[line.length - 1].end);
+        const text = line.map((w) => w.word).join(" ");
+        return `${start} --> ${end}\n${text}`;
+      }).join("\n\n");
+      return `WEBVTT\n\n${body}\n`;
+    }
+
+    function generateASS(data) {
+      const lines = groupWordsIntoLines(data.words || [], data.mode, data.text);
+      const title = (data.filename || "Transcript").replace(/[\r\n]+/g, " ");
+      const header = [
+        "[Script Info]",
+        `Title: ${title}`,
+        "ScriptType: v4.00+",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "PlayResX: 1920",
+        "PlayResY: 1080",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: Default,Arial,54,&H00FFFFFF,&H00888888,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2.5,1,2,40,40,45,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+      ].join("\n");
+
+      const events = lines.map((line) => {
+        const start = formatAssTime(line[0].start);
+        const end = formatAssTime(line[line.length - 1].end);
+        const karaokeText = line.map((w, idx) => {
+          const nextStart = (idx + 1 < line.length) ? line[idx + 1].start : w.end;
+          const durCs = Math.max(1, Math.round((Math.max(w.end, nextStart) - w.start) * 100));
+          return `{\\kf${durCs}}${w.word}`;
+        }).join(" ");
+        return `Dialogue: 0,${start},${end},Default,,0,0,0,,${karaokeText}`;
+      }).join("\n");
+
+      return `${header}\n${events}\n`;
+    }
+
+    function buildLrcMeta(data, author, audioDurationSec = 0) {
+      const meta = [`[ti:${baseName(data.filename)}]`];
+      if (Number.isFinite(audioDurationSec) && audioDurationSec > 0) {
+        meta.push(`[length:${formatLrcLength(audioDurationSec)}]`);
+      }
+      meta.push(`[by:${author}]`);
+      return meta;
+    }
+
+    function generateLRC(data, audioDurationSec = 0) {
+      const lines = groupWordsIntoLines(data.words || [], data.mode, data.text);
+      const meta = buildLrcMeta(data, "Cohere Transcribe 2", audioDurationSec);
+      const body = lines.map((line) => `[${formatLrcTime(line[0].start)}] ${line.map((w) => w.word).join(" ")}`);
+      return [...meta, ...body].join("\n") + "\n";
+    }
+
+    function generateELRC(data, audioDurationSec = 0) {
+      const lines = groupWordsIntoLines(data.words || [], data.mode, data.text);
+      const meta = buildLrcMeta(data, "Cohere Transcribe 2", audioDurationSec);
+      const body = lines.map((line) => {
+        const lineStart = `[${formatLrcTime(line[0].start)}]`;
+        const tokens = line.map((w) => `<${formatLrcTime(w.start)}>${w.word}`).join(" ");
+        return `${lineStart} ${tokens}`;
+      });
+      return [...meta, ...body].join("\n") + "\n";
+    }
+
+    const CJK_NO_SPACE_RE = /[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+
+    function inferTtmlLang(text) {
+      if (/[\u3040-\u30FF]/.test(text)) return "ja";
+      if (/[\uAC00-\uD7AF]/.test(text)) return "ko";
+      if (/[\u4E00-\u9FFF]/.test(text)) return "zh";
+      if (/[\u0600-\u06FF]/.test(text)) return "ar";
+      if (/[\u0370-\u03FF]/.test(text)) return "el";
+      if (/[ăâđêôơưĂÂĐÊÔƠƯ]/.test(text)) return "vi";
+      return "und";
+    }
+
+    function needsTtmlSpace(prevText, currText, lang) {
+      if (!prevText || !currText) return false;
+      const l = String(lang || "").toLowerCase();
+      if (l === "ja" || l === "zh" || l.startsWith("ja-") || l.startsWith("zh-")) {
+        const lastChar = prevText[prevText.length - 1];
+        const firstChar = currText[0];
+        if (CJK_NO_SPACE_RE.test(lastChar) && CJK_NO_SPACE_RE.test(firstChar)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function parseBgVocalSegments(lineWords) {
+      const segments = [];
+      const isBgOpen = (txt) => txt.startsWith("(") || txt.startsWith("（");
+      const stripTrailPunct = (txt) => txt.replace(/[.,!?;:…'"”’、。！？，．]+$/g, "");
+      let i = 0;
+
+      while (i < lineWords.length) {
+        if (!isBgOpen(lineWords[i].text)) {
+          segments.push({ isBg: false, words: [lineWords[i]] });
+          i++;
+          continue;
+        }
+
+        let depth = 0;
+        let endIdx = -1;
+        let balanced = false;
+
+        for (let j = i; j < lineWords.length; j++) {
+          const t = stripTrailPunct(lineWords[j].text);
+          for (const ch of t) {
+            if (ch === "(" || ch === "（") depth++;
+            else if (ch === ")" || ch === "）") depth = Math.max(0, depth - 1);
+          }
+          if (depth === 0) {
+            if (t.endsWith(")") || t.endsWith("）")) {
+              endIdx = j;
+              balanced = true;
+            }
+            break;
+          }
+        }
+
+        if (balanced && endIdx >= i) {
+          const group = lineWords.slice(i, endIdx + 1);
+          const joined = group.map((w) => w.text).join(" ");
+          const inner = stripTrailPunct(joined).slice(1, -1).trim();
+          // Skip empty () or pure numeric markers like (1) or (2026)
+          if (inner && !/^\d+$/.test(inner)) {
+            segments.push({ isBg: true, words: group });
+            i = endIdx + 1;
+            continue;
+          }
+        }
+
+        segments.push({ isBg: false, words: [lineWords[i]] });
+        i++;
+      }
+
+      return segments;
+    }
+
+    function getMatchingAudioDuration(data) {
+      const apiDur = (data && Number.isFinite(data.duration) && data.duration > 0) ? data.duration : 0;
+      const loadedFile = els.audioFile.files && els.audioFile.files[0];
+      const playerDur = (
+        loadedFile &&
+        data &&
+        loadedFile.name === data.filename &&
+        Number.isFinite(els.audioPreview.duration) &&
+        els.audioPreview.duration > 0
+      ) ? els.audioPreview.duration : 0;
+      return Math.max(apiDur, playerDur);
+    }
+
+    function generateTTML(data, audioDurationSec = 0) {
+      const rawWords = Array.isArray(data.words) ? data.words : [];
+      const rawSections = groupWordsIntoSections(rawWords, data.mode, data.text);
+
+      // Clean words, strip illegal XML 1.0 chars, drop empty tokens, and drop empty lines/sections
+      const cleanedSections = [];
+      let allText = "";
+      for (const section of rawSections) {
+        const cleanLines = [];
+        for (const line of section) {
+          const cleanWords = [];
+          for (const w of line) {
+            const text = stripXmlInvalidChars(w.word).trim();
+            if (!text) continue;
+            cleanWords.push({ text, start: w.start, end: w.end, beginMs: 0, endMs: 0 });
+            allText += (allText ? " " : "") + text;
+          }
+          if (cleanWords.length) cleanLines.push(cleanWords);
+        }
+        if (cleanLines.length) cleanedSections.push(cleanLines);
+      }
+
+      // Enforce monotonic, non-overlapping, strictly positive integer-ms word spans
+      let prevBeginMs = 0;
+      let prevEndMs = 0;
+      let prevWordRef = null;
+      let maxWordEndMs = 0;
+
+      for (const section of cleanedSections) {
+        for (const line of section) {
+          for (const w of line) {
+            let beginMs = toMs(w.start);
+            let endMs = toMs(w.end);
+
+            if (prevWordRef) {
+              if (beginMs < prevBeginMs) beginMs = prevBeginMs;
+              if (prevEndMs > beginMs) {
+                if (beginMs > prevBeginMs) {
+                  prevWordRef.endMs = beginMs;
+                  prevEndMs = beginMs;
+                } else {
+                  beginMs = prevEndMs;
+                }
+              }
+            }
+
+            if (endMs <= beginMs) endMs = beginMs + 1;
+            w.beginMs = beginMs;
+            w.endMs = endMs;
+            prevBeginMs = beginMs;
+            prevEndMs = endMs;
+            prevWordRef = w;
+            if (endMs > maxWordEndMs) maxWordEndMs = endMs;
+          }
+        }
+      }
+
+      const rawLang = (data.language && data.language !== "auto") ? String(data.language).trim() : "";
+      const lang = rawLang || inferTtmlLang(allText || data.text || "");
+      const title = stripXmlInvalidChars(baseName(data.filename || "")).trim() || "Transcript";
+      const modelShort = data.model ? stripXmlInvalidChars(String(data.model).split("/").pop()).trim() : "";
+      const desc = modelShort
+        ? `Generated by Cohere Transcribe 2 (${modelShort})`
+        : "Generated by Cohere Transcribe 2";
+      const timingMode = cleanedSections.length ? "Word" : "None";
+
+      const renderSpanList = (wordList) => {
+        let out = "";
+        for (let i = 0; i < wordList.length; i++) {
+          const w = wordList[i];
+          if (i > 0 && needsTtmlSpace(wordList[i - 1].text, w.text, lang)) {
+            out += " ";
+          }
+          out += `<span begin="${formatTtmlMs(w.beginMs)}" end="${formatTtmlMs(w.endMs)}">${escapeXml(w.text)}</span>`;
+        }
+        return out;
+      };
+
+      let lineNumber = 1;
+      const divBlocks = cleanedSections.map((section) => {
+        let divBeginMs = Infinity;
+        let divEndMs = 0;
+
+        const pLines = section.map((line) => {
+          const pBeginMs = Math.min(...line.map((w) => w.beginMs));
+          const pEndMs = Math.max(...line.map((w) => w.endMs));
+          if (pBeginMs < divBeginMs) divBeginMs = pBeginMs;
+          if (pEndMs > divEndMs) divEndMs = pEndMs;
+
+          const segments = parseBgVocalSegments(line);
+          let innerXml = "";
+          let prevLastWordText = "";
+
+          for (const seg of segments) {
+            const firstWordText = seg.words[0].text;
+            if (prevLastWordText && needsTtmlSpace(prevLastWordText, firstWordText, lang)) {
+              innerXml += " ";
+            }
+            if (seg.isBg) {
+              const bgBeginMs = Math.min(...seg.words.map((w) => w.beginMs));
+              const bgEndMs = Math.max(...seg.words.map((w) => w.endMs));
+              innerXml += `<span ttm:role="x-bg" begin="${formatTtmlMs(bgBeginMs)}" end="${formatTtmlMs(bgEndMs)}">${renderSpanList(seg.words)}</span>`;
+            } else {
+              innerXml += renderSpanList(seg.words);
+            }
+            prevLastWordText = seg.words[seg.words.length - 1].text;
+          }
+
+          const key = `L${lineNumber++}`;
+          return `      <p begin="${formatTtmlMs(pBeginMs)}" end="${formatTtmlMs(pEndMs)}" itunes:key="${key}" ttm:agent="v1">${innerXml}</p>`;
+        }).join("\n");
+
+        return `    <div begin="${formatTtmlMs(divBeginMs)}" end="${formatTtmlMs(divEndMs)}">\n${pLines}\n    </div>`;
+      });
+
+      const bodyDurMs = Math.max(maxWordEndMs, toMs(audioDurationSec));
+      const bodyContent = divBlocks.length
+        ? divBlocks.join("\n")
+        : `    <div begin="00:00:00.000" end="${formatTtmlMs(bodyDurMs)}"/>`;
+
+      return `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+    xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+    itunes:timing="${timingMode}"
+    xml:lang="${escapeXml(lang)}">
+  <head>
+    <metadata>
+      <ttm:title>${escapeXml(title)}</ttm:title>
+      <ttm:agent type="person" xml:id="v1"/>
+      <ttm:desc>${escapeXml(desc)}</ttm:desc>
+    </metadata>
+  </head>
+  <body dur="${formatTtmlMs(bodyDurMs)}">
+${bodyContent}
+  </body>
+</tt>
+`;
+    }
+
+    function renderOutput(data) {
+      wordElements = [];
+      els.emptyState.classList.add("hidden");
+
+      const lines = (Array.isArray(data.words) && data.words.length > 0)
+        ? groupWordsIntoLines(data.words, data.mode, data.text)
+        : [];
+
+      els.plainView.textContent = lines.length > 0
+        ? lines.map((line) => line.map((w) => w.word).join(" ")).join("\n")
+        : (data.text || "");
+
+      els.jsonView.textContent = JSON.stringify(data, null, 2);
+
+      els.interactiveView.innerHTML = "";
+      if (lines.length > 0) {
+        const showTs = els.showLineTs.checked;
+        lines.forEach((line) => {
+          const lineEl = document.createElement("div");
+          lineEl.className = "transcript-line";
+
+          if (showTs) {
+            const ts = document.createElement("span");
+            ts.className = "line-ts";
+            ts.textContent = formatCompactStamp(line[0].start);
+            ts.title = `Jump to ${formatTtmlTime(line[0].start)}`;
+            ts.addEventListener("click", () => {
+              if (!els.audioPreview.src) return;
+              els.audioPreview.currentTime = line[0].start;
+              els.audioPreview.play();
+            });
+            lineEl.appendChild(ts);
+          }
+
+          line.forEach((w) => {
+            const span = document.createElement("span");
+            span.className = "word-chip";
+            span.textContent = w.word;
+            span.title = `${w.start.toFixed(3)}s – ${w.end.toFixed(3)}s`;
+            span.addEventListener("click", () => {
+              if (!els.audioPreview.src) return;
+              els.audioPreview.currentTime = w.start;
+              els.audioPreview.play();
+            });
+            lineEl.appendChild(span);
+            lineEl.appendChild(document.createTextNode(" "));
+            wordElements.push({ el: span, start: w.start, end: w.end });
+          });
+
+          els.interactiveView.appendChild(lineEl);
+        });
+
+        els.outputStats.textContent = `${data.words.length}w · ${lines.length}L · ${data.language || "auto"}`;
+        updateSyncHighlight();
+      } else {
+        const p = document.createElement("p");
+        p.className = "plain-view";
+        p.textContent = data.text || "";
+        els.interactiveView.appendChild(p);
+        const wc = (data.text || "").trim() ? data.text.trim().split(/\s+/).length : 0;
+        els.outputStats.textContent = `${wc}w · ${data.language || "auto"}`;
+      }
+
+      setOutputView(activeView);
+    }
+
+    async function runTranscribe() {
+      const file = els.audioFile.files[0];
+      if (!file) {
+        els.dropzone.classList.add("invalid");
+        showToast("Select an audio file first.", "err");
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("model", els.modelSelect.value);
+      formData.append("language", els.language.value);
+      formData.append("transcript_mode", els.transcriptMode.value);
+      formData.append("punctuation", els.punctuation.checked);
+      formData.append("word_timestamps", els.wordTimestamps.checked);
+      formData.append("resolution", els.timestampRes.value);
+      formData.append("max_new_tokens", els.maxTokens.value);
+      formData.append("num_beams", els.numBeams.value);
+      formData.append("temperature", els.temperature.value);
+      formData.append("repetition_penalty", els.repPenalty.value);
+
+      abortController = new AbortController();
+      setBusy(true, "Transcribing...");
+      const t0 = startElapsedTimer("Transcribing audio locally...");
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/v2/audio/transcriptions`, {
+          method: "POST",
+          body: formData,
+          signal: abortController.signal,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Transcription failed.");
+
+        lastResultJson = data;
+        const sec = ((performance.now() - t0) / 1000).toFixed(2);
+        const chunkNote = data.chunks_processed > 1 ? ` · ${data.chunks_processed} chunks` : "";
+        const wordNote = data.words && data.words.length ? ` · ${data.words.length} words` : "";
+        setStatus(`Transcription complete (${file.name})`, "success", `${sec}s${chunkNote}${wordNote}`);
+        renderOutput(data);
+        showToast(`Done in ${sec}s`, "ok");
+      } catch (err) {
+        if (err.name === "AbortError") {
+          setStatus("Transcription canceled.", "");
+        } else {
+          setStatus(`Error: ${err.message}`, "error");
+          showToast(err.message, "err");
+        }
+      } finally {
+        setBusy(false);
+        abortController = null;
+      }
+    }
+
+    async function runAlign() {
+      const file = els.audioFile.files[0];
+      const transcript = els.refTranscript.value.trim();
+
+      if (!file) {
+        els.dropzone.classList.add("invalid");
+        showToast("Select an audio file first.", "err");
+        return;
+      }
+      if (!transcript) {
+        els.refTranscript.focus();
+        showToast("Enter a reference transcript or lyrics first.", "err");
+        return;
+      }
+
+      const resolution = els.alignRes.value;
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("model", els.modelSelect.value);
+      formData.append("transcript", transcript);
+      formData.append("language", els.language.value);
+      formData.append("resolution", resolution);
+
+      abortController = new AbortController();
+      setBusy(true, "Aligning...");
+      const t0 = startElapsedTimer(`Running Forced Alignment (${resolution})...`);
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/align`, {
+          method: "POST",
+          body: formData,
+          signal: abortController.signal,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Alignment failed.");
+
+        lastResultJson = data;
+        const sec = ((performance.now() - t0) / 1000).toFixed(2);
+        const unaligned = data.unaligned_words && data.unaligned_words.length > 0
+          ? ` · ${data.unaligned_words.length} unaligned`
+          : "";
+        setStatus(`Aligned ${data.words.length} words (${file.name})`, "success", `${sec}s${unaligned}`);
+        renderOutput(data);
+        showToast(`Aligned ${data.words.length} words in ${sec}s`, "ok");
+      } catch (err) {
+        if (err.name === "AbortError") {
+          setStatus("Alignment canceled.", "");
+        } else {
+          setStatus(`Alignment error: ${err.message}`, "error");
+          showToast(err.message, "err");
+        }
+      } finally {
+        setBusy(false);
+        abortController = null;
+      }
+    }
+
+    els.runBtn.addEventListener("click", () => {
+      if (activeMode === "align") runAlign();
+      else runTranscribe();
+    });
+
+    els.cancelBtn.addEventListener("click", () => {
+      if (abortController) abortController.abort();
+    });
+
+    function downloadFile(content, filename, type) {
+      const blob = new Blob([content], { type });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Exported ${filename}`, "ok");
+    }
+
+    function requireResult() {
+      if (!lastResultJson) {
+        showToast("Run transcription or forced alignment first.", "err");
+        return false;
+      }
+      return true;
+    }
+
+    function requireWordTimestamps() {
+      if (!requireResult()) return false;
+      if (!Array.isArray(lastResultJson.words) || lastResultJson.words.length === 0) {
+        showToast("No word timestamps available. Enable Word Timestamps or run Forced Align.", "err");
+        return false;
+      }
+      return true;
+    }
+
+    els.copyBtn.addEventListener("click", async () => {
+      if (!requireResult()) return;
+      const text = activeView === "json"
+        ? JSON.stringify(lastResultJson, null, 2)
+        : (els.plainView.textContent || lastResultJson.text || "");
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = els.copyBtn.textContent;
+        els.copyBtn.textContent = "Copied";
+        setTimeout(() => { els.copyBtn.textContent = orig; }, 1400);
+        showToast(activeView === "json" ? "JSON copied to clipboard" : "Transcript copied to clipboard", "ok");
+      } catch {
+        showToast("Clipboard permission denied.", "err");
+      }
+    });
+
+    els.dlTxtBtn.addEventListener("click", () => {
+      if (!requireResult()) return;
+      const txt = els.plainView.textContent || lastResultJson.text || "";
+      downloadFile(txt + "\n", `${baseName(lastResultJson.filename)}.txt`, "text/plain;charset=utf-8");
+    });
+
+    els.dlJsonBtn.addEventListener("click", () => {
+      if (!requireResult()) return;
+      downloadFile(JSON.stringify(lastResultJson, null, 2), `${baseName(lastResultJson.filename)}.json`, "application/json;charset=utf-8");
+    });
+
+    els.dlSrtBtn.addEventListener("click", () => {
+      if (!requireWordTimestamps()) return;
+      downloadFile(generateSRT(lastResultJson), `${baseName(lastResultJson.filename)}.srt`, "application/x-subrip;charset=utf-8");
+    });
+
+    els.dlVttBtn.addEventListener("click", () => {
+      if (!requireWordTimestamps()) return;
+      downloadFile(generateVTT(lastResultJson), `${baseName(lastResultJson.filename)}.vtt`, "text/vtt;charset=utf-8");
+    });
+
+    els.dlAssBtn.addEventListener("click", () => {
+      if (!requireWordTimestamps()) return;
+      downloadFile(generateASS(lastResultJson), `${baseName(lastResultJson.filename)}.ass`, "text/plain;charset=utf-8");
+    });
+
+    els.dlLrcBtn.addEventListener("click", () => {
+      if (!requireWordTimestamps()) return;
+      const dur = getMatchingAudioDuration(lastResultJson);
+      downloadFile(generateLRC(lastResultJson, dur), `${baseName(lastResultJson.filename)}.lrc`, "text/plain;charset=utf-8");
+    });
+
+    els.dlElrcBtn.addEventListener("click", () => {
+      if (!requireWordTimestamps()) return;
+      const dur = getMatchingAudioDuration(lastResultJson);
+      downloadFile(generateELRC(lastResultJson, dur), `${baseName(lastResultJson.filename)}.lrc`, "text/plain;charset=utf-8");
+    });
+
+    els.dlTtmlBtn.addEventListener("click", () => {
+      if (!requireWordTimestamps()) return;
+      const dur = getMatchingAudioDuration(lastResultJson);
+      downloadFile(generateTTML(lastResultJson, dur), `${baseName(lastResultJson.filename)}.ttml`, "application/ttml+xml;charset=utf-8");
+    });
+
+    loadSettings();
+    checkHealth();
+  </script>
+</body>
+</html>
