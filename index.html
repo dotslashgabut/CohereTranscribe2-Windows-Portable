@@ -1607,6 +1607,18 @@
               </div>
             </div>
 
+            <div class="field" style="display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center;">
+              <span class="field-label" style="margin:0;">Break line at</span>
+              <label class="autoscroll-label" title="New line after a word ending in . ! ? (needs Punctuation enabled)">
+                <input type="checkbox" id="breakOnDot" />
+                . ! ?
+              </label>
+              <label class="autoscroll-label" title="New line after a word ending in , ; : (needs Punctuation enabled)">
+                <input type="checkbox" id="breakOnComma" />
+                , ; :
+              </label>
+            </div>
+
             <div style="display:flex; justify-content:flex-end; margin-top:4px;">
               <button type="button" class="btn btn-sm" id="resetBtn">Reset Defaults</button>
             </div>
@@ -1768,6 +1780,10 @@
   <script>
     const $ = (id) => document.getElementById(id);
 
+    // Sentence-end (. ! ? …) and clause (, ; :) punctuation, allowing a closing quote/bracket after it
+    const DOT_RE = /[.!?…。！？]["'”’)\]]*$/;
+    const COMMA_RE = /[,;:，、；：]["'”’)\]]*$/;
+
     const els = {
       themeLightBtn: $("themeLightBtn"),
       themeDarkBtn: $("themeDarkBtn"),
@@ -1805,6 +1821,8 @@
       repPenalty: $("repPenalty"),
       linePauseGap: $("linePauseGap"),
       maxWordsLine: $("maxWordsLine"),
+      breakOnDot: $("breakOnDot"),
+      breakOnComma: $("breakOnComma"),
       valBeams: $("valBeams"),
       valTemp: $("valTemp"),
       valRep: $("valRep"),
@@ -1931,6 +1949,8 @@
       if (saved.maxTokens) els.maxTokens.value = saved.maxTokens;
       if (saved.linePauseGap) els.linePauseGap.value = saved.linePauseGap;
       if (saved.maxWordsLine) els.maxWordsLine.value = saved.maxWordsLine;
+      if (saved.breakOnDot !== undefined) els.breakOnDot.checked = saved.breakOnDot;
+      if (saved.breakOnComma !== undefined) els.breakOnComma.checked = saved.breakOnComma;
       if (saved.alignRes) els.alignRes.value = saved.alignRes;
       if (saved.showLineTs !== undefined) els.showLineTs.checked = saved.showLineTs;
       if (saved.uiMode === "align" || saved.uiMode === "transcribe") {
@@ -1956,6 +1976,8 @@
           maxTokens: els.maxTokens.value,
           linePauseGap: els.linePauseGap.value,
           maxWordsLine: els.maxWordsLine.value,
+          breakOnDot: els.breakOnDot.checked,
+          breakOnComma: els.breakOnComma.checked,
           alignRes: els.alignRes.value,
           showLineTs: els.showLineTs.checked,
           uiMode: activeMode,
@@ -1971,7 +1993,8 @@
       const pauseStr = parseFloat(els.linePauseGap.value).toFixed(1) + "s";
       els.valPause.textContent = pauseStr;
       const maxW = parseInt(els.maxWordsLine.value, 10) || 10;
-      els.lineBreakHintBtn.textContent = `${pauseStr} · ${maxW}w/line`;
+      const brk = (els.breakOnDot.checked ? " ." : "") + (els.breakOnComma.checked ? " ," : "");
+      els.lineBreakHintBtn.textContent = `${pauseStr} · ${maxW}w/line${brk ? " ·" + brk : ""}`;
       els.beamHint.classList.toggle("hidden", !els.wordTimestamps.checked);
     }
 
@@ -2003,6 +2026,16 @@
     });
     els.maxWordsLine.addEventListener("input", () => {
       if (lastResultJson) renderOutput(lastResultJson);
+    });
+    [[els.breakOnDot, DOT_RE, "."], [els.breakOnComma, COMMA_RE, ","]].forEach(([box, re, label]) => {
+      box.addEventListener("change", () => {
+        saveSettings();
+        if (box.checked && lastResultJson && Array.isArray(lastResultJson.words) && lastResultJson.words.length &&
+            !lastResultJson.words.some((w) => re.test(String(w.word || "").trim()))) {
+          showToast(`No "${label}" found in this result. Enable Punctuation and run again.`, "warn", 4200);
+        }
+        if (lastResultJson) renderOutput(lastResultJson);
+      });
     });
     els.showLineTs.addEventListener("change", () => {
       saveSettings();
@@ -2058,6 +2091,8 @@
       els.maxTokens.value = 512;
       els.linePauseGap.value = 0.6;
       els.maxWordsLine.value = 10;
+      els.breakOnDot.checked = false;
+      els.breakOnComma.checked = false;
       saveSettings();
       if (lastResultJson) renderOutput(lastResultJson);
       showToast("Advanced settings reset to defaults.");
@@ -2587,6 +2622,8 @@
       const pauseGap = parseFloat(els.linePauseGap.value) || 0.6;
       const maxWords = parseInt(els.maxWordsLine.value, 10) || 10;
       const sectionGap = Math.max(pauseGap * 3, 2.5);
+      const brkDot = els.breakOnDot.checked;
+      const brkComma = els.breakOnComma.checked;
       const sections = [];
       let currentSection = [];
       let currentLine = [];
@@ -2596,7 +2633,9 @@
         const prev = currentLine[currentLine.length - 1];
         if (prev) {
           const gap = (w.start || 0) - (prev.end || 0);
-          if (gap > pauseGap || currentLine.length >= maxWords) {
+          const prevText = String(prev.word || "").trim();
+          const punctBreak = (brkDot && DOT_RE.test(prevText)) || (brkComma && COMMA_RE.test(prevText));
+          if (gap > pauseGap || currentLine.length >= maxWords || punctBreak) {
             currentSection.push(currentLine);
             currentLine = [];
             if (gap >= sectionGap) {

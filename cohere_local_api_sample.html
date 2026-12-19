@@ -487,17 +487,59 @@
     }
     .empty-msg { color: var(--text-muted); font-size: 13px; }
 
-    .word {
-      display: inline-block;
-      padding: 0 4px;
-      margin: 0 1px;
-      border-radius: 4px;
-      cursor: pointer;
-      transition: background 0.1s, color 0.1s;
+    /* Word chips (Colab-style blocks); timestamps are optional via the "Show timestamps" checkbox */
+    .transcript-box.chips {
+      display: block;
+      line-height: 1.4;
+      font-size: 13px;
+      white-space: normal;
     }
-    .word:hover { background: var(--hover); }
+    .transcript-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .section-gap { height: 12px; }
+    .line-ts {
+      display: none;
+      min-width: 54px;
+      padding: 5px 4px 0 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: var(--text-dim);
+      cursor: pointer;
+      user-select: none;
+    }
+    .line-ts:hover { color: var(--text); }
+    .transcript-box.show-line-ts .line-ts { display: block; }
+    .export-opts input[type="range"] { width: 110px; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
+    .export-opts .mono-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text-muted); }
+    .word {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 4px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.1s, color 0.1s, border-color 0.1s;
+    }
+    .word .ts {
+      display: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      color: var(--text-dim);
+    }
+    .transcript-box.show-ts .word .ts { display: block; }
+    .word:hover { background: var(--hover); border-color: var(--border-strong); }
     .word.past { color: var(--word-past); }
-    .word.active { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+    .word.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+    .word.active .ts { color: var(--accent-text); opacity: .7; }
     .word.match { box-shadow: inset 0 -2px 0 var(--warn); }
 
     pre.code {
@@ -559,8 +601,12 @@
         <section class="card">
           <h2 class="card-title">Connection &amp; Model</h2>
           <div class="field">
-            <label for="apiUrl">Local API Base URL</label>
+            <label for="apiUrl">API Base URL <span style="opacity:.6">(any host / port, e.g. http://192.168.1.20:9000 or https://xxx.trycloudflare.com)</span></label>
             <input type="text" id="apiUrl" class="mono" value="http://127.0.0.1:8000" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="apiKey">API Key <span style="opacity:.6">(optional, sent as X-API-Key)</span></label>
+            <input type="password" id="apiKey" class="mono" placeholder="Leave blank if auth is disabled" autocomplete="off" spellcheck="false" />
           </div>
           <div class="field">
             <label for="modelId">Active Model (<span class="mono">POST /models/switch</span>)</label>
@@ -698,7 +744,10 @@
           <!-- Forced Alignment Controls -->
           <div id="panelAlign" class="hidden">
             <div class="field">
-              <label for="alignText">Reference Transcript / Lyrics (line breaks preserved in exports)</label>
+              <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+                <label for="alignText">Reference Transcript / Lyrics (line breaks preserved)</label>
+                <span id="alignStats" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:var(--text-dim);white-space:nowrap;">0 lines · 0 words</span>
+              </div>
               <textarea id="alignText" rows="5" placeholder="Paste exact lyrics or transcript text here..."></textarea>
             </div>
           </div>
@@ -722,6 +771,7 @@
             <span>Model: <b id="stModel" class="mono">—</b></span>
             <span>Lang: <b id="stLang">—</b></span>
             <span>Words: <b id="stWords">0</b></span>
+            <span>Lines: <b id="stLines">—</b></span>
             <span>Chunks: <b id="stChunks">—</b></span>
             <span>Time: <b id="stTime">—</b></span>
           </div>
@@ -744,8 +794,10 @@
               </div>
             </div>
             <div class="export-opts">
-              <label>Pause Gap (s) <input type="number" id="pauseGapInput" value="0.6" min="0.1" max="5.0" step="0.1" /></label>
+              <label>Line Pause <input type="range" id="pauseGapInput" value="0.6" min="0.2" max="2.0" step="0.1" /> <span id="pauseGapVal" class="mono-val">0.6s</span></label>
               <label>Max Words / Line <input type="number" id="maxWordsInput" value="10" min="2" max="40" step="1" /></label>
+              <label title="New line after a word ending in . ! ? (needs Punctuation enabled)"><input type="checkbox" id="chkBreakDot" /> Break at .</label>
+              <label title="New line after a word ending in , ; : (needs Punctuation enabled)"><input type="checkbox" id="chkBreakComma" /> Break at ,</label>
               <span id="lineCountHint" class="mono"></span>
             </div>
           </div>
@@ -763,6 +815,8 @@
             <div class="transcript-tools">
               <input type="text" id="wordFilter" placeholder="Highlight matching word..." />
               <label><input type="checkbox" id="chkAutoScroll" checked /> Auto-scroll on playback</label>
+              <label><input type="checkbox" id="chkShowTs" /> Word timestamps</label>
+              <label><input type="checkbox" id="chkLineTs" /> Line timestamps</label>
             </div>
             <div class="transcript-box" id="transcriptOut">
               <span class="empty-msg">Select an audio file and run transcription or forced alignment. Click any word to seek audio.</span>
@@ -810,6 +864,13 @@
     if (window.location.protocol.startsWith("http") && window.location.origin !== "null") {
       $("apiUrl").value = window.location.origin;
     }
+    // Saved connection settings override the auto-filled origin (so you can point at another URL/port)
+    try {
+      const savedUrl = localStorage.getItem("cohere_sample_api_url");
+      const savedKey = localStorage.getItem("cohere_sample_api_key");
+      if (savedUrl) $("apiUrl").value = savedUrl;
+      if (savedKey) $("apiKey").value = savedKey;
+    } catch (_) {}
 
     // Theme toggle persistence
     function syncThemeBtn() {
@@ -853,7 +914,29 @@
     }
 
     function getBaseUrl() {
-      return $("apiUrl").value.trim().replace(/\/+$/, "");
+      let u = $("apiUrl").value.trim().replace(/\/+$/, "");
+      // Allow "192.168.1.20:9000" without a scheme
+      if (u && !/^https?:\/\//i.test(u)) {
+        u = (/^(localhost|127\.|192\.168\.|10\.)/.test(u) ? "http://" : "https://") + u;
+      }
+      return u;
+    }
+
+    function getApiKey() {
+      return $("apiKey").value.trim();
+    }
+
+    // Adds X-API-Key when a key is set
+    function authHeaders(extra = {}) {
+      const k = getApiKey();
+      return k ? { ...extra, "X-API-Key": k } : extra;
+    }
+
+    function saveConnection() {
+      try {
+        localStorage.setItem("cohere_sample_api_url", $("apiUrl").value.trim());
+        localStorage.setItem("cohere_sample_api_key", getApiKey());
+      } catch (_) {}
     }
 
     function formatBytes(bytes) {
@@ -952,19 +1035,44 @@
 
     const DEFAULT_MODEL_ID = "CohereLabs/cohere-transcribe-2.0-nano";
 
+    async function fetchHealthJson(base, signal) {
+      const res = await fetch(`${base}/health`, { headers: authHeaders(), signal });
+      const ct = res.headers.get("content-type") || "";
+      if (!ct.includes("json")) throw new Error("NOT_JSON:" + res.status);
+      return { res, data: await res.json() };
+    }
+
     // GET /health
     async function checkApiHealth(syncDropdown = false) {
       $("statusDot").className = "dot busy";
       $("statusLabel").textContent = "Checking...";
       $("healthBtn").className = "pill";
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 3500);
+      const t = setTimeout(() => ctrl.abort(), 12000);
       try {
-        const res = await fetch(`${getBaseUrl()}/health`, { signal: ctrl.signal });
-        const data = await res.json();
+        let out;
+        try {
+          out = await fetchHealthJson(getBaseUrl(), ctrl.signal);
+        } catch (e) {
+          // The Node proxy (local-client, port 3000) exposes the Colab API under /api
+          if (!/\/api$/.test(getBaseUrl()) && String(e.message).startsWith("NOT_JSON")) {
+            out = await fetchHealthJson(getBaseUrl() + "/api", ctrl.signal);
+            $("apiUrl").value = getBaseUrl() + "/api";
+            saveConnection();
+            updateCurlPreview();
+            showToast("Detected local proxy - using /api");
+          } else {
+            throw e;
+          }
+        }
+        const { res, data } = out;
         if (!res.ok) throw new Error(data.detail || "Health check failed");
+        $("statusLabel").title = "";
 
-        if (data.status === "ready") {
+        // v10 server returns status "ok" (older builds: "ready"); the model id may be null until one is loaded
+        const isUp = data.status === "ready" || data.status === "ok";
+        if (isUp && (data.model || data.active_model)) {
+          data.model = data.model || data.active_model;
           const shortModel = (data.model || "").split("/").pop();
           const netLabel = data.offline ? "Offline" : "Online";
           $("statusDot").className = "dot ok";
@@ -974,6 +1082,11 @@
             $("modelId").value = data.model;
             updateCurlPreview();
           }
+        } else if (isUp) {
+          // Server is up but no model loaded yet - use Switch to load one
+          $("statusDot").className = "dot busy";
+          $("healthBtn").className = "pill";
+          $("statusLabel").textContent = "Connected · no model loaded";
         } else if (data.status === "error") {
           $("statusDot").className = "dot err";
           $("healthBtn").className = "pill err";
@@ -983,10 +1096,18 @@
           $("healthBtn").className = "pill";
           $("statusLabel").textContent = "Loading Model...";
         }
-      } catch (_) {
+      } catch (e) {
         $("statusDot").className = "dot err";
         $("healthBtn").className = "pill err";
         $("statusLabel").textContent = "API Offline (retry)";
+        const msg = String((e && e.message) || e);
+        let why = msg;
+        if (e && e.name === "AbortError") why = "Timed out after 12s - is the Colab runtime/tunnel running?";
+        else if (msg.startsWith("NOT_JSON")) why = "Reached a server but it is not the API (got non-JSON, HTTP " + msg.split(":")[1] + "). For the Node proxy use http://127.0.0.1:3000/api";
+        else if (e instanceof TypeError) why = "Network or CORS error - server unreachable, wrong URL, or origin not allowed by CORS";
+        $("statusLabel").title = why;
+        console.warn("[health]", getBaseUrl(), why);
+        showToast(why, true, 6000);
       } finally {
         clearTimeout(t);
       }
@@ -1001,7 +1122,7 @@
       try {
         const res = await fetch(`${getBaseUrl()}/models/switch`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ model: targetModel }),
         });
         const data = await res.json().catch(() => ({}));
@@ -1095,6 +1216,7 @@
       try {
         const res = await fetch(`${getBaseUrl()}${endpoint}`, {
           method: "POST",
+          headers: authHeaders(),
           body: form,
           signal: abortCtrl.signal,
         });
@@ -1203,7 +1325,7 @@
       try {
         const res = await fetch(`${getBaseUrl()}/abort`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ job_id: jobId }),
         });
         if (!res.ok && abortCtrl) abortCtrl.abort();
@@ -1225,27 +1347,60 @@
     function renderTranscript(data) {
       const box = $("transcriptOut");
       wordSpans = [];
+      hlReset();
 
       if (Array.isArray(data.words) && data.words.length > 0) {
         box.innerHTML = "";
-        data.words.forEach((item) => {
-          const span = document.createElement("span");
-          span.className = "word";
-          span.textContent = item.word;
-          span.title = `${item.start.toFixed(2)}s - ${item.end.toFixed(2)}s`;
-          span.onclick = () => {
-            if (!currentFile) return;
-            $("player").currentTime = item.start;
-            $("player").play().catch(() => {});
-          };
-          box.appendChild(span);
-          box.appendChild(document.createTextNode(" "));
-          wordSpans.push({ el: span, start: item.start, end: item.end, text: (item.word || "").toLowerCase() });
+        box.classList.add("chips");
+        buildSections(data).forEach((lines, si) => {
+          if (si > 0) {
+            const gap = document.createElement("div");
+            gap.className = "section-gap";
+            box.appendChild(gap);
+          }
+          lines.forEach((line) => {
+            const lineEl = document.createElement("div");
+            lineEl.className = "transcript-line";
+
+            const lts = document.createElement("span");
+            lts.className = "line-ts";
+            lts.textContent = fmtShortClock(line[0].start);
+            lts.title = `Jump to ${fmtShortClock(line[0].start)}`;
+            lts.onclick = () => {
+              if (!currentFile) return;
+              $("player").currentTime = line[0].start;
+              $("player").play().catch(() => {});
+            };
+            lineEl.appendChild(lts);
+
+            line.forEach((item) => {
+              const span = document.createElement("span");
+              span.className = "word";
+              const label = document.createElement("span");
+              label.textContent = item.word;
+              const ts = document.createElement("span");
+              ts.className = "ts";
+              ts.textContent = `${fmtShortClock(item.start)}–${fmtShortClock(item.end)}`;
+              span.appendChild(label);
+              span.appendChild(ts);
+              span.title = `${item.start.toFixed(2)}s - ${item.end.toFixed(2)}s`;
+              span.onclick = () => {
+                if (!currentFile) return;
+                $("player").currentTime = item.start;
+                $("player").play().catch(() => {});
+              };
+              lineEl.appendChild(span);
+              wordSpans.push({ el: span, start: item.start, end: item.end, text: (item.word || "").toLowerCase() });
+            });
+            box.appendChild(lineEl);
+          });
         });
         applyWordFilter();
       } else if (data.text) {
+        box.classList.remove("chips");
         box.textContent = data.text;
       } else {
+        box.classList.remove("chips");
         box.innerHTML = `<span class="empty-msg">Empty result.</span>`;
       }
     }
@@ -1269,6 +1424,7 @@
         mode === "transcribe"
           ? [
               `curl -X POST "${url}/v2/audio/transcriptions" \\`,
+              ...(getApiKey() ? [`  -H "X-API-Key: ${getApiKey()}" \\`] : []),
               `  -F "file=@${fname}" \\`,
               `  -F "model=${safeModel}" \\`,
               `  -F "language=${lang}" \\`,
@@ -1284,6 +1440,7 @@
             ]
           : [
               `curl -X POST "${url}/align" \\`,
+              ...(getApiKey() ? [`  -H "X-API-Key: ${getApiKey()}" \\`] : []),
               `  -F "file=@${fname}" \\`,
               `  -F "model=${safeModel}" \\`,
               `  -F "language=${lang}" \\`,
@@ -1374,6 +1531,11 @@
       return `${pad2(m)}:${pad2(s)}`;
     }
 
+    // Sentence-end (. ! ? …) and clause (, ; :) punctuation, allowing a closing quote/bracket after it
+    const DOT_RE = /[.!?…。！？]["'”’)\]]*$/;
+    const COMMA_RE = /[,;:，、；：]["'”’)\]]*$/;
+    function endsWithPunct(text, re) { return re.test(text); }
+
     function buildSections(data) {
       const words = (data && Array.isArray(data.words)) ? data.words : [];
       if (!words.length) return [];
@@ -1408,6 +1570,8 @@
       const pauseGap = parseFloat($("pauseGapInput").value) || 0.6;
       const maxWords = parseInt($("maxWordsInput").value, 10) || 10;
       const sectionGap = Math.max(pauseGap * 3, 2.5);
+      const brkDot = $("chkBreakDot").checked;
+      const brkComma = $("chkBreakComma").checked;
       const sections = [];
       let currentSection = [];
       let currentLine = [];
@@ -1416,7 +1580,11 @@
         const prev = currentLine[currentLine.length - 1];
         if (prev) {
           const gap = (w.start || 0) - (prev.end || 0);
-          if (gap > pauseGap || currentLine.length >= maxWords) {
+          const prevText = String(prev.word || "").trim();
+          const punctBreak =
+            (brkDot && endsWithPunct(prevText, DOT_RE)) ||
+            (brkComma && endsWithPunct(prevText, COMMA_RE));
+          if (gap > pauseGap || currentLine.length >= maxWords || punctBreak) {
             currentSection.push(currentLine);
             currentLine = [];
             if (gap >= sectionGap) {
@@ -1439,10 +1607,43 @@
     function updateLineCountHint() {
       if (!lastApiResult || !Array.isArray(lastApiResult.words) || !lastApiResult.words.length) {
         $("lineCountHint").textContent = "";
+        $("stLines").textContent = "—";
         return;
       }
       const n = buildLines(lastApiResult).length;
-      $("lineCountHint").textContent = `${n} line${n === 1 ? "" : "s"}`;
+      const w = lastApiResult.words.length;
+      $("lineCountHint").textContent = `${n} ${n === 1 ? "line" : "lines"} · ${w} ${w === 1 ? "word" : "words"}`;
+      $("stLines").textContent = String(n);
+    }
+
+    function updateAlignStats() {
+      const val = $("alignText").value;
+      const lines = val.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+      const words = val.trim() ? val.trim().split(/\s+/).length : 0;
+      $("alignStats").textContent = `${lines} ${lines === 1 ? "line" : "lines"} · ${words} ${words === 1 ? "word" : "words"}`;
+    }
+
+    // Line-break settings: live re-render of the transcript + persisted
+    function saveLineOpts() {
+      try {
+        localStorage.setItem("cohere_sample_line_opts", JSON.stringify({
+          gap: $("pauseGapInput").value,
+          maxw: $("maxWordsInput").value,
+          lineTs: $("chkLineTs").checked,
+          brkDot: $("chkBreakDot").checked,
+          brkComma: $("chkBreakComma").checked,
+        }));
+      } catch (_) {}
+    }
+
+    function onLineSettingsChange() {
+      $("pauseGapVal").textContent = `${(parseFloat($("pauseGapInput").value) || 0.6).toFixed(1)}s`;
+      saveLineOpts();
+      if (lastApiResult) {
+        renderTranscript(lastApiResult);
+        if (wordSpans.length) syncHighlight($("player").currentTime || 0, false);
+      }
+      updateLineCountHint();
     }
 
     function requireWords() {
@@ -1757,7 +1958,17 @@ ${bodyContent}
 
     // Event wiring
     $("healthBtn").addEventListener("click", () => checkApiHealth(false));
-    $("apiUrl").addEventListener("change", () => { checkApiHealth(false); updateCurlPreview(); });
+    function applyTsToggle() {
+      const on = $("chkShowTs").checked;
+      $("transcriptOut").classList.toggle("show-ts", on);
+      try { localStorage.setItem("cohere_sample_show_ts", on ? "1" : "0"); } catch (_) {}
+    }
+    try { $("chkShowTs").checked = localStorage.getItem("cohere_sample_show_ts") === "1"; } catch (_) {}
+    $("chkShowTs").addEventListener("change", applyTsToggle);
+    $("transcriptOut").classList.toggle("show-ts", $("chkShowTs").checked);
+
+    $("apiUrl").addEventListener("change", () => { saveConnection(); checkApiHealth(false); updateCurlPreview(); });
+    $("apiKey").addEventListener("change", () => { saveConnection(); checkApiHealth(false); updateCurlPreview(); });
     $("btnSwitchModel").addEventListener("click", switchModel);
     $("btnRun").addEventListener("click", runRequest);
     $("btnCancel").addEventListener("click", abortActiveRequest);
@@ -1791,31 +2002,112 @@ ${bodyContent}
     $("player").addEventListener("loadedmetadata", () => {
       $("timeReadout").textContent = `${fmtShortClock($("player").currentTime)} / ${fmtShortClock($("player").duration)}`;
     });
-    $("player").addEventListener("timeupdate", () => {
-      const p = $("player");
-      const t = p.currentTime;
-      $("timeReadout").textContent = `${fmtShortClock(t)} / ${fmtShortClock(p.duration)}`;
-      let activeEl = null;
-      for (const w of wordSpans) {
-        const isActive = t >= w.start && t <= w.end;
-        const isPast = t > w.end;
-        w.el.classList.toggle("active", isActive);
-        w.el.classList.toggle("past", !isActive && isPast);
-        if (isActive) activeEl = w.el;
+    // Word highlight sync: per-frame loop while playing (timeupdate only fires ~4x/sec and skips short words)
+    let hlActiveIdx = -1;
+    let hlPastCount = 0;
+    let hlRafId = 0;
+
+    function hlReset() {
+      hlActiveIdx = -1;
+      hlPastCount = 0;
+    }
+
+    // Index of the last word whose start <= t, or -1
+    function lastStartedIdx(t) {
+      let lo = 0, hi = wordSpans.length - 1, found = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (wordSpans[mid].start <= t) { found = mid; lo = mid + 1; } else { hi = mid - 1; }
       }
-      if (activeEl && $("chkAutoScroll").checked && !p.paused) {
-        const box = $("transcriptOut");
-        const top = activeEl.offsetTop - box.offsetTop;
-        if (top < box.scrollTop || top > box.scrollTop + box.clientHeight - 40) {
-          box.scrollTo({ top: Math.max(0, top - box.clientHeight / 3), behavior: "smooth" });
+      return found;
+    }
+
+    function setPastCount(n) {
+      if (n > hlPastCount) {
+        for (let i = hlPastCount; i < n; i++) wordSpans[i].el.classList.add("past");
+      } else {
+        for (let i = n; i < hlPastCount; i++) wordSpans[i].el.classList.remove("past");
+      }
+      hlPastCount = n;
+    }
+
+    function syncHighlight(t, allowScroll) {
+      if (!wordSpans.length) return;
+      const started = lastStartedIdx(t);
+      let idx = -1;
+      if (started >= 0) {
+        const w = wordSpans[started];
+        const endT = Math.max(w.start, w.end || w.start);
+        // keep the block lit a moment past its end so no word flashes by between gaps
+        if (t <= endT + 0.25) idx = started;
+      }
+      if (idx !== hlActiveIdx) {
+        if (hlActiveIdx >= 0 && wordSpans[hlActiveIdx]) wordSpans[hlActiveIdx].el.classList.remove("active");
+        hlActiveIdx = idx;
+        if (idx >= 0) wordSpans[idx].el.classList.add("active");
+        if (idx >= 0 && allowScroll && $("chkAutoScroll").checked) {
+          const box = $("transcriptOut");
+          const r = wordSpans[idx].el.getBoundingClientRect();
+          const b = box.getBoundingClientRect();
+          if (r.top < b.top + 8 || r.bottom > b.bottom - 8) {
+            box.scrollTo({ top: Math.max(0, box.scrollTop + (r.top - b.top) - box.clientHeight / 3), behavior: "smooth" });
+          }
         }
       }
+      setPastCount(idx >= 0 ? idx : started + 1);
+    }
+
+    function hlTick() {
+      const p = $("player");
+      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(p.duration)}`;
+      syncHighlight(p.currentTime, true);
+      if (!p.paused && !p.ended) hlRafId = requestAnimationFrame(hlTick);
+    }
+
+    $("player").addEventListener("play", () => { cancelAnimationFrame(hlRafId); hlRafId = requestAnimationFrame(hlTick); });
+    $("player").addEventListener("pause", () => { cancelAnimationFrame(hlRafId); });
+    $("player").addEventListener("ended", () => { cancelAnimationFrame(hlRafId); syncHighlight($("player").currentTime, false); });
+    $("player").addEventListener("seeked", () => {
+      const p = $("player");
+      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(p.duration)}`;
+      syncHighlight(p.currentTime, true);
+    });
+    // Fallback for throttled background tabs where requestAnimationFrame pauses
+    $("player").addEventListener("timeupdate", () => {
+      const p = $("player");
+      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(p.duration)}`;
+      if (document.hidden || p.paused) syncHighlight(p.currentTime, !p.paused);
     });
 
     // Live previews & filters
     $("wordFilter").addEventListener("input", applyWordFilter);
-    $("pauseGapInput").addEventListener("input", updateLineCountHint);
-    $("maxWordsInput").addEventListener("input", updateLineCountHint);
+    $("pauseGapInput").addEventListener("input", onLineSettingsChange);
+    $("maxWordsInput").addEventListener("input", onLineSettingsChange);
+    $("alignText").addEventListener("input", updateAlignStats);
+    [["chkBreakDot", DOT_RE, "."], ["chkBreakComma", COMMA_RE, ","]].forEach(([id, re, label]) => {
+      $(id).addEventListener("change", () => {
+        if ($(id).checked && lastApiResult && Array.isArray(lastApiResult.words) && lastApiResult.words.length &&
+            !lastApiResult.words.some((w) => endsWithPunct(String(w.word || "").trim(), re))) {
+          showToast(`No "${label}" found in this result. Enable Punctuation and run again.`, "warn", 4200);
+        }
+        onLineSettingsChange();
+      });
+    });
+    $("chkLineTs").addEventListener("change", () => {
+      $("transcriptOut").classList.toggle("show-line-ts", $("chkLineTs").checked);
+      saveLineOpts();
+    });
+    try {
+      const lo = JSON.parse(localStorage.getItem("cohere_sample_line_opts") || "{}");
+      if (lo.gap) $("pauseGapInput").value = lo.gap;
+      if (lo.maxw) $("maxWordsInput").value = lo.maxw;
+      if (lo.lineTs) $("chkLineTs").checked = true;
+      if (lo.brkDot) $("chkBreakDot").checked = true;
+      if (lo.brkComma) $("chkBreakComma").checked = true;
+    } catch (_) {}
+    $("pauseGapVal").textContent = `${(parseFloat($("pauseGapInput").value) || 0.6).toFixed(1)}s`;
+    $("transcriptOut").classList.toggle("show-line-ts", $("chkLineTs").checked);
+    updateAlignStats();
     ["modelId", "langSelect", "resSelect", "modeSelect", "formatSelect", "chkWords", "chkPunc", "maxTokens", "numBeams", "temperature", "repPenalty", "alignText"]
       .forEach((id) => $(id).addEventListener("input", updateCurlPreview));
 
