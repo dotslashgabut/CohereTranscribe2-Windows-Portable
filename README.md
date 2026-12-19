@@ -251,6 +251,9 @@ curl -X POST "http://127.0.0.1:8000/models/switch" \
 | `TRANSFORMERS_OFFLINE` | Auto-detected | Set to `1` to stop Transformers from contacting Hugging Face Hub. |
 | `NO_BROWSER` | Unset | Set to `1` to prevent auto-opening the browser on startup. |
 | `PYTHONUNBUFFERED` | `1` *(in `start.bat`)* | Flushes Python logs immediately to the console. |
+| `COHERE_SKIP_LOAD_PROBE` | `0` | Set to `1` to bypass the isolated subprocess memory probe before loading 2B (only recommended on high-RAM PCs). |
+| `COHERE_MIN_POST_LOAD_COMMIT_MB` | `768` | Minimum Windows commit memory (MB) that must remain free after test-loading 2B inside the probe subprocess. |
+| `COHERE_MIN_POST_LOAD_VRAM_MB` | `384` | Minimum CUDA VRAM (MB) that must remain free after test-loading 2B inside the probe subprocess. |
 
 ---
 
@@ -261,6 +264,7 @@ curl -X POST "http://127.0.0.1:8000/models/switch" \
 * **`Folder "python\" was not found!`:** Run `setup_portable.bat` once while connected to the internet.
 * **`.m4a` / `.mp3` / `.aac` decode error:** Run `install_m4a_support.bat` once while online, or place `ffmpeg.exe` in the application folder.
 * **2B model fails to load offline:** Run `download_model_2b.bat` while online to cache `CohereLabs/cohere-transcribe-2.0` inside `models\`.
+* **`memory allocation of ... bytes failed` / 2B falls back to Nano:** Windows ran out of RAM + pagefile commit memory while loading the 2B checkpoint (`~4.3 GB` BF16 on disk; `~8.6+ GB` in `float32` on CPU). v20 catches this safely inside an isolated probe subprocess so you stay on Nano without restarting. Close heavy apps/browsers, increase the Windows paging file (Virtual Memory), or stick with **Nano**.
 * **Port `8000` already in use:** Close any previous server terminal window, or run `uvicorn` with a different `--port` and update the Local API Base URL in the UI.
 * **Slow transcription on CPU:** Verify an NVIDIA GPU and CUDA drivers are present (`[2/5]` prints `CUDA available: True/False`). On CPU, stick with the default **Nano** model and `80ms` resolution for faster turnaround.
 

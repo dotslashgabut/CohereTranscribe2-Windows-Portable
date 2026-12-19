@@ -566,7 +566,7 @@
             <label for="modelId">Active Model (<span class="mono">POST /models/switch</span>)</label>
             <div class="row-inline">
               <select id="modelId">
-                <option value="CohereLabs/cohere-transcribe-2.0-nano">cohere-transcribe-2.0-nano (450M · Fast)</option>
+                <option value="CohereLabs/cohere-transcribe-2.0-nano" selected>cohere-transcribe-2.0-nano (450M · Fast)</option>
                 <option value="CohereLabs/cohere-transcribe-2.0">cohere-transcribe-2.0 (2B · Accurate)</option>
               </select>
               <button type="button" class="btn" id="btnSwitchModel">Switch</button>
@@ -950,8 +950,10 @@
       updateCurlPreview();
     }
 
+    const DEFAULT_MODEL_ID = "CohereLabs/cohere-transcribe-2.0-nano";
+
     // GET /health
-    async function checkApiHealth() {
+    async function checkApiHealth(syncDropdown = false) {
       $("statusDot").className = "dot busy";
       $("statusLabel").textContent = "Checking...";
       $("healthBtn").className = "pill";
@@ -968,7 +970,7 @@
           $("statusDot").className = "dot ok";
           $("healthBtn").className = "pill ok";
           $("statusLabel").textContent = `${netLabel} · ${shortModel} (${data.device})`;
-          if (data.model) {
+          if (syncDropdown && data.model) {
             $("modelId").value = data.model;
             updateCurlPreview();
           }
@@ -1014,18 +1016,24 @@
           }
           const reqName = (data.requested_model || targetModel).split("/").pop();
           const actName = (data.model || "").split("/").pop();
-          const fbMsg = `Failed to load ${reqName} — auto-switched to ${actName} on ${data.device} (${elapsed}s).`;
+          const cleanReason = String(data.fallback_reason || "").split("|")[0].trim();
+          const shortReason = cleanReason ? ` (${cleanReason.length > 130 ? cleanReason.slice(0, 127) + "..." : cleanReason})` : "";
+          const fbMsg = `Failed to load ${reqName} — auto-switched to ${actName} on ${data.device} (${elapsed}s).${shortReason}`;
           setStatus(fbMsg, "warn");
-          showToast(fbMsg, "warn", 5000);
+          showToast(fbMsg, "warn", 6000);
         } else {
           setStatus(`Loaded ${data.model.split("/").pop()} on ${data.device} (${elapsed}s).`, "ok");
           showToast("Model switched.");
         }
-        await checkApiHealth();
+        await checkApiHealth(true);
       } catch (err) {
         setStatus(`Error: ${err.message}`, "err");
-        showToast(err.message, true, 4600);
-        await checkApiHealth();
+        showToast(err.message, true, 5200);
+        await checkApiHealth(true);
+        if ($("modelId").value === targetModel && targetModel !== DEFAULT_MODEL_ID) {
+          $("modelId").value = DEFAULT_MODEL_ID;
+          updateCurlPreview();
+        }
       } finally {
         stopTimer();
         $("btnSwitchModel").disabled = false;
@@ -1146,7 +1154,7 @@
           const fbMsg = `${baseMsg} (auto-fallback to ${fbName}${fbDevice ? " on " + fbDevice : ""}).`;
           setStatus(fbMsg, "warn");
           showToast(fbMsg, "warn", 5000);
-          checkApiHealth();
+          checkApiHealth(true);
         } else {
           setStatus(
             mode === "transcribe"
@@ -1748,8 +1756,8 @@ ${bodyContent}
     }
 
     // Event wiring
-    $("healthBtn").addEventListener("click", checkApiHealth);
-    $("apiUrl").addEventListener("change", () => { checkApiHealth(); updateCurlPreview(); });
+    $("healthBtn").addEventListener("click", () => checkApiHealth(false));
+    $("apiUrl").addEventListener("change", () => { checkApiHealth(false); updateCurlPreview(); });
     $("btnSwitchModel").addEventListener("click", switchModel);
     $("btnRun").addEventListener("click", runRequest);
     $("btnCancel").addEventListener("click", abortActiveRequest);
@@ -1853,7 +1861,9 @@ ${bodyContent}
     });
 
     updateCurlPreview();
-    checkApiHealth();
+    $("modelId").value = DEFAULT_MODEL_ID;
+    updateCurlPreview();
+    checkApiHealth(false);
   </script>
 </body>
 </html>

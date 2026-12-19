@@ -1,5 +1,7 @@
 import asyncio
+import ctypes
 import gc
+import json
 import inspect
 import math
 import os
@@ -123,6 +125,11 @@ DEFAULT_MODEL_ID = (
     or SUPPORTED_MODELS.get(_env_default_model.lower())
     or NANO_MODEL_ID
 )
+
+_SKIP_LOAD_PROBE = os.environ.get("COHERE_SKIP_LOAD_PROBE", "").strip().lower() in {"1", "true", "yes"}
+_MIN_POST_LOAD_COMMIT_MB = int(os.environ.get("COHERE_MIN_POST_LOAD_COMMIT_MB", "768"))
+_MIN_POST_LOAD_VRAM_MB = int(os.environ.get("COHERE_MIN_POST_LOAD_VRAM_MB", "384"))
+_PROBE_TIMEOUT_SEC = int(os.environ.get("COHERE_LOAD_PROBE_TIMEOUT_SEC", "180"))
 
 ml_models = {
     "active_model_id": DEFAULT_MODEL_ID,
@@ -395,6 +402,492 @@ def _check_model_availability(target_model_id: str) -> tuple[bool, bool, Optiona
     return cached, online_now, None
 
 
+def _get_system_memory_info() -> Optional[dict]:
+    """Return RAM and commit-limit telemetry (MB) without external dependencies."""
+    if os.name == "nt":
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        try:
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                mb = 1024.0 * 1024.0
+                return {
+                    "total_phys_mb": round(stat.ullTotalPhys / mb, 1),
+                    "avail_phys_mb": round(stat.ullAvailPhys / mb, 1),
+                    "total_commit_mb": round(stat.ullTotalPageFile / mb, 1),
+                    "avail_commit_mb": round(stat.ullAvailPageFile / mb, 1),
+                }
+        except Exception:
+            return None
+        return None
+
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        try:
+            vals = {}
+            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.split(":")
+                if len(parts) == 2:
+                    num = parts[1].strip().split()[0]
+                    vals[parts[0].strip()] = float(num) / 1024.0
+            total_phys = vals.get("MemTotal")
+            avail_phys = vals.get("MemAvailable", vals.get("MemFree"))
+            commit_limit = vals.get("CommitLimit")
+            committed_as = vals.get("Committed_AS")
+            avail_commit = (
+                max(0.0, commit_limit - committed_as)
+                if (commit_limit is not None and committed_as is not None)
+                else avail_phys
+            )
+            if total_phys is not None and avail_phys is not None:
+                return {
+                    "total_phys_mb": round(total_phys, 1),
+                    "avail_phys_mb": round(avail_phys, 1),
+                    "total_commit_mb": round(commit_limit if commit_limit is not None else total_phys, 1),
+                    "avail_commit_mb": round(avail_commit if avail_commit is not None else avail_phys, 1),
+                }
+        except Exception:
+            return None
+    return None
+
+
+def _get_cuda_memory_info() -> Optional[dict]:
+    """Return free and total CUDA VRAM (MB) when CUDA is available."""
+    try:
+        if torch.cuda.is_available():
+            free_b, total_b = torch.cuda.mem_get_info()
+            mb = 1024.0 * 1024.0
+            return {
+                "cuda_free_mb": round(free_b / mb, 1),
+                "cuda_total_mb": round(total_b / mb, 1),
+            }
+    except Exception:
+        return None
+    return None
+
+
+def _get_memory_snapshot() -> dict:
+    snap: dict = {}
+    sys_mem = _get_system_memory_info()
+    if sys_mem:
+        snap.update(sys_mem)
+    cuda_mem = _get_cuda_memory_info()
+    if cuda_mem:
+        snap.update(cuda_mem)
+    return snap
+
+
+def _get_cached_model_weight_mb(model_id: str) -> Optional[float]:
+    """Measure cached weight footprint (MB) in the latest HF Hub snapshot."""
+    hub_dir = HF_CACHE_DIR / "hub" / f"models--{model_id.replace('/', '--')}" / "snapshots"
+    if not hub_dir.exists():
+        return None
+    snapshots = [p for p in hub_dir.iterdir() if p.is_dir()]
+    if not snapshots:
+        return None
+    latest = max(snapshots, key=lambda p: p.stat().st_mtime)
+    total_bytes = 0
+    for f in latest.rglob("*"):
+        if f.suffix.lower() not in {".safetensors", ".bin", ".pt", ".pth"}:
+            continue
+        if f.name.lower() == "fp8_scales.safetensors":
+            continue
+        try:
+            target = os.path.realpath(str(f))
+            total_bytes += os.path.getsize(target)
+        except OSError:
+            pass
+    if total_bytes <= 0:
+        return None
+    return round(total_bytes / (1024.0 * 1024.0), 1)
+
+
+def _estimate_required_memory_mb(model_id: str, device: str, dtype) -> tuple[float, float]:
+    """Estimate (required_commit_mb, required_vram_mb) to load model weights safely."""
+    disk_mb = _get_cached_model_weight_mb(model_id)
+    if disk_mb is None:
+        disk_mb = 4100.0 if model_id == FULL_2B_MODEL_ID else 900.0
+
+    # Checkpoint weights on Hugging Face are BF16 (2 bytes/param)
+    dtype_mult = 2.0 if dtype == torch.float32 else 1.0
+    if device == "cuda":
+        req_commit_mb = disk_mb * 1.15 + 1200.0
+        req_vram_mb = disk_mb * dtype_mult + 900.0
+        return round(req_commit_mb, 1), round(req_vram_mb, 1)
+
+    req_commit_mb = disk_mb * dtype_mult + 1800.0
+    return round(req_commit_mb, 1), 0.0
+
+
+def _check_memory_preflight(
+    target_model_id: str,
+    device: str,
+    dtype,
+    reclaim_nano: bool = False,
+) -> tuple[bool, Optional[str]]:
+    """Fast pre-flight check to avoid exhausting Windows commit charge or VRAM."""
+    if target_model_id == NANO_MODEL_ID:
+        return True, None
+
+    req_commit_mb, req_vram_mb = _estimate_required_memory_mb(target_model_id, device, dtype)
+    reclaim_commit_mb = (1800.0 if device == "cpu" else 1100.0) if reclaim_nano else 0.0
+    reclaim_vram_mb = 950.0 if (reclaim_nano and device == "cuda") else 0.0
+
+    sys_mem = _get_system_memory_info()
+    if sys_mem is not None:
+        avail_commit_mb = sys_mem["avail_commit_mb"]
+        effective_commit_mb = avail_commit_mb + reclaim_commit_mb
+        if effective_commit_mb < req_commit_mb:
+            avail_gb = avail_commit_mb / 1024.0
+            req_gb = req_commit_mb / 1024.0
+            extra = (
+                f" (~{reclaim_commit_mb / 1024.0:.1f} GB reclaimable from Nano)"
+                if reclaim_nano
+                else ""
+            )
+            return (
+                False,
+                (
+                    f"Insufficient free RAM/commit memory for {target_model_id} on {device}: "
+                    f"~{avail_gb:.1f} GB available{extra}, ~{req_gb:.1f} GB needed. "
+                    "Close other apps or increase Windows paging file size."
+                ),
+            )
+
+    if device == "cuda" and req_vram_mb > 0:
+        cuda_mem = _get_cuda_memory_info()
+        if cuda_mem is not None:
+            free_vram_mb = cuda_mem["cuda_free_mb"]
+            if free_vram_mb + reclaim_vram_mb < req_vram_mb:
+                return (
+                    False,
+                    (
+                        f"Insufficient free GPU VRAM for {target_model_id} on CUDA: "
+                        f"~{free_vram_mb / 1024.0:.1f} GB free, ~{req_vram_mb / 1024.0:.1f} GB needed."
+                    ),
+                )
+
+    return True, None
+
+
+def _is_cuda_oom_error(exc: BaseException) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return "outofmemory" in name or "out of memory" in msg or "cuda error: out of memory" in msg
+
+
+def _load_seq2seq_memory_safe(target_model_id: str, device: str, dtype, use_local_only: bool):
+    """Load model using low_cpu_mem_usage (and direct CUDA device_map when possible)."""
+    if device == "cuda":
+        try:
+            return AutoModelForSpeechSeq2Seq.from_pretrained(
+                target_model_id,
+                dtype=dtype,
+                low_cpu_mem_usage=True,
+                device_map={"": "cuda:0"},
+                local_files_only=use_local_only,
+            )
+        except Exception as exc:
+            if _is_cuda_oom_error(exc):
+                raise
+            _log(
+                f"      -> Direct CUDA device_map unavailable ({type(exc).__name__}); "
+                "falling back to low_cpu_mem_usage + .to('cuda')."
+            )
+
+    try:
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(
+            target_model_id,
+            dtype=dtype,
+            low_cpu_mem_usage=True,
+            local_files_only=use_local_only,
+        )
+    except Exception as exc:
+        if _is_cuda_oom_error(exc):
+            raise
+        if "accelerate" in str(exc).lower() or isinstance(exc, (ImportError, TypeError)):
+            _log(
+                f"      -> low_cpu_mem_usage unavailable ({type(exc).__name__}); "
+                "falling back to standard from_pretrained."
+            )
+            model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                target_model_id,
+                dtype=dtype,
+                local_files_only=use_local_only,
+            )
+        else:
+            raise
+
+    target_dev = torch.device(device)
+    if getattr(model, "device", None) != target_dev:
+        model = model.to(device)
+    return model
+
+
+def _download_model_files_only(target_model_id: str):
+    """Download checkpoint files to disk cache without allocating model tensors in RAM."""
+    _set_runtime_offline(False)
+    _log(f"[5/5] Downloading {target_model_id} files to cache before isolated load check...")
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(repo_id=target_model_id, local_files_only=False)
+    _log(f"      -> Cached files ready for {target_model_id}.")
+
+
+_SUBPROCESS_PROBE_CODE = r"""
+import ctypes, json, os, sys
+
+# Suppress Windows crash popups if a native/Rust allocator aborts this probe process
+if os.name == "nt":
+    try:
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
+    except Exception:
+        pass
+
+model_id = sys.argv[1]
+device = sys.argv[2]
+dtype_name = sys.argv[3]
+local_only = sys.argv[4] == "1"
+hf_home = sys.argv[5]
+min_commit_mb = float(sys.argv[6])
+min_vram_mb = float(sys.argv[7])
+
+os.environ["HF_HOME"] = hf_home
+os.environ["TORCH_HOME"] = os.path.join(hf_home, "torch")
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+if local_only:
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+
+def _avail_commit_mb():
+    if os.name == "nt":
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        stat = MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return round(stat.ullAvailPageFile / (1024.0 * 1024.0), 1)
+        return None
+    try:
+        vals = {}
+        with open("/proc/meminfo", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split(":")
+                if len(parts) == 2:
+                    vals[parts[0].strip()] = float(parts[1].strip().split()[0]) / 1024.0
+        if "CommitLimit" in vals and "Committed_AS" in vals:
+            return round(max(0.0, vals["CommitLimit"] - vals["Committed_AS"]), 1)
+        return round(vals.get("MemAvailable", 0.0), 1) if "MemAvailable" in vals else None
+    except Exception:
+        return None
+
+def _is_oom(exc):
+    n = type(exc).__name__.lower()
+    m = str(exc).lower()
+    return "outofmemory" in n or "out of memory" in m
+
+try:
+    import torch
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+    dtype = getattr(torch, dtype_name, torch.float32)
+    processor = AutoProcessor.from_pretrained(model_id, local_files_only=local_only)
+
+    model = None
+    if device == "cuda":
+        try:
+            model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                model_id,
+                dtype=dtype,
+                low_cpu_mem_usage=True,
+                device_map={"": "cuda:0"},
+                local_files_only=local_only,
+            )
+        except Exception as exc:
+            if _is_oom(exc):
+                raise
+            model = None
+
+    if model is None:
+        try:
+            model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                model_id,
+                dtype=dtype,
+                low_cpu_mem_usage=True,
+                local_files_only=local_only,
+            )
+        except Exception as exc:
+            if _is_oom(exc):
+                raise
+            if "accelerate" in str(exc).lower() or isinstance(exc, (ImportError, TypeError)):
+                model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                    model_id,
+                    dtype=dtype,
+                    local_files_only=local_only,
+                )
+            else:
+                raise
+        if getattr(model, "device", None) != torch.device(device):
+            model = model.to(device)
+
+    rem_commit = _avail_commit_mb()
+    rem_vram = None
+    if device == "cuda" and torch.cuda.is_available():
+        free_b, _ = torch.cuda.mem_get_info()
+        rem_vram = round(free_b / (1024.0 * 1024.0), 1)
+
+    if rem_commit is not None and rem_commit < min_commit_mb:
+        print("COHERE_PROBE_RESULT:" + json.dumps({
+            "ok": False,
+            "reason": (
+                f"Low remaining commit memory after loading {model_id} on {device} "
+                f"({rem_commit:.0f} MB free < {min_commit_mb:.0f} MB safety reserve)."
+            ),
+            "rem_commit_mb": rem_commit,
+            "rem_vram_mb": rem_vram,
+        }), flush=True)
+        sys.exit(2)
+
+    if rem_vram is not None and rem_vram < min_vram_mb:
+        print("COHERE_PROBE_RESULT:" + json.dumps({
+            "ok": False,
+            "reason": (
+                f"Low remaining GPU VRAM after loading {model_id} on CUDA "
+                f"({rem_vram:.0f} MB free < {min_vram_mb:.0f} MB safety reserve)."
+            ),
+            "rem_commit_mb": rem_commit,
+            "rem_vram_mb": rem_vram,
+        }), flush=True)
+        sys.exit(2)
+
+    del model, processor
+    print("COHERE_PROBE_RESULT:" + json.dumps({
+        "ok": True,
+        "rem_commit_mb": rem_commit,
+        "rem_vram_mb": rem_vram,
+    }), flush=True)
+    sys.exit(0)
+except Exception as exc:
+    print("COHERE_PROBE_RESULT:" + json.dumps({
+        "ok": False,
+        "reason": f"{type(exc).__name__}: {exc}",
+    }), flush=True)
+    sys.exit(1)
+"""
+
+
+def _summarize_probe_failure(returncode: int, stdout: str, stderr: str) -> str:
+    """Extract a concise diagnostic string from a failed or Rust-aborted probe subprocess."""
+    for line in reversed((stdout or "").splitlines()):
+        if line.startswith("COHERE_PROBE_RESULT:"):
+            try:
+                payload = json.loads(line[len("COHERE_PROBE_RESULT:"):])
+                if payload.get("reason"):
+                    return str(payload["reason"])
+            except Exception:
+                pass
+
+    combined_lines = [
+        ln.strip()
+        for ln in ((stderr or "") + "\n" + (stdout or "")).splitlines()
+        if ln.strip()
+    ]
+    for ln in combined_lines:
+        low = ln.lower()
+        if "memory allocation" in low or "out of memory" in low or "alloc_error" in low or "safetensor" in low:
+            return f"Native/Rust memory abort (exit {returncode}): {ln[:220]}"
+
+    if combined_lines:
+        return f"Isolated load probe exited with code {returncode}: {combined_lines[-1][:220]}"
+    return f"Isolated load probe aborted unexpectedly (exit code {returncode})."
+
+
+def _probe_model_load_in_subprocess(
+    target_model_id: str,
+    device: str,
+    dtype,
+    use_local_only: bool,
+) -> tuple[bool, Optional[str]]:
+    """Test-load a heavy model in a child process so Rust OOM aborts never kill this server."""
+    dtype_name = str(dtype).split(".")[-1]
+    env = os.environ.copy()
+    env["PYTHONNOUSERSITE"] = "1"
+    env.pop("PYTHONPATH", None)
+    env["HF_HOME"] = str(HF_CACHE_DIR)
+    env["TORCH_HOME"] = str(HF_CACHE_DIR / "torch")
+    env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    if use_local_only:
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
+
+    cmd = [
+        sys.executable,
+        "-s",
+        "-u",
+        "-c",
+        _SUBPROCESS_PROBE_CODE,
+        target_model_id,
+        device,
+        dtype_name,
+        "1" if use_local_only else "0",
+        str(HF_CACHE_DIR),
+        str(_MIN_POST_LOAD_COMMIT_MB),
+        str(_MIN_POST_LOAD_VRAM_MB),
+    ]
+
+    _log(
+        f"[5/5] Running crash-safe memory probe for {target_model_id} on {device} ({dtype_name})..."
+    )
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_PROBE_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"Isolated load probe timed out after {_PROBE_TIMEOUT_SEC}s."
+    except Exception as exc:
+        return False, f"Failed to launch isolated load probe: {type(exc).__name__}: {exc}"
+
+    dt = time.perf_counter() - t0
+    if proc.returncode == 0:
+        _log(f"      -> Isolated memory probe passed in {dt:.1f}s (safe to load in server).")
+        return True, None
+
+    reason = _summarize_probe_failure(proc.returncode, proc.stdout, proc.stderr)
+    _log(f"      -> Isolated probe blocked crash in {dt:.1f}s: {reason}")
+    return False, reason
+
+
 def _load_model_attempt(target_model_id: str, device: str, dtype):
     """Single attempt to load processor and model onto the given device without fallback."""
     cached, online_now, unavail_err = _check_model_availability(target_model_id)
@@ -416,12 +909,7 @@ def _load_model_attempt(target_model_id: str, device: str, dtype):
             target_model_id,
             local_files_only=use_local_only,
         )
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(
-            target_model_id,
-            dtype=dtype,
-            local_files_only=use_local_only,
-        )
-        model = model.to(device)
+        model = _load_seq2seq_memory_safe(target_model_id, device, dtype, use_local_only)
 
         # Clear default max_length=512 from generation_config so max_new_tokens does not emit warnings
         if getattr(model, "generation_config", None) is not None:
@@ -436,7 +924,7 @@ def _load_model_attempt(target_model_id: str, device: str, dtype):
 
 
 def _load_model_into_memory(target_model_id: str, allow_fallback: bool = True) -> dict:
-    """Thread-safe model loader/switcher with auto-fallback to Nano (CUDA) then Nano (CPU)."""
+    """Thread-safe model loader/switcher with crash-safe probe and auto-fallback to Nano."""
     with _model_lock:
         active_id = ml_models.get("active_model_id")
         has_active = "model" in ml_models and "processor" in ml_models
@@ -447,7 +935,11 @@ def _load_model_into_memory(target_model_id: str, allow_fallback: bool = True) -
         ml_models["loading"] = True
         try:
             errors: list[str] = []
-            _, _, unavail_err = _check_model_availability(target_model_id)
+            cached, online_now, unavail_err = _check_model_availability(target_model_id)
+            cuda_available = torch.cuda.is_available()
+            primary_device = "cuda" if cuda_available else "cpu"
+            primary_dtype = torch.float16 if cuda_available else torch.float32
+            skip_primary = False
 
             if unavail_err:
                 # Never unload a healthy Nano model just because an uncached target cannot be downloaded offline
@@ -465,22 +957,67 @@ def _load_model_into_memory(target_model_id: str, allow_fallback: bool = True) -
                         ml_models["last_error"] = unavail_err
                     raise RuntimeError(unavail_err)
 
-                # Cold boot requesting uncached 2B offline: skip straight to Nano fallback ladder
                 _log(f"[FALLBACK] {unavail_err} Trying {NANO_MODEL_ID} instead...")
                 errors.append(unavail_err)
                 skip_primary = True
             else:
-                skip_primary = False
-                _unload_active_model()
+                # Pre-flight memory check BEFORE unloading a healthy Nano model
+                reclaim_nano = has_active and active_id == NANO_MODEL_ID
+                mem_ok, mem_err = _check_memory_preflight(
+                    target_model_id, primary_device, primary_dtype, reclaim_nano=reclaim_nano
+                )
+                if not mem_ok and mem_err:
+                    if allow_fallback and has_active and active_id == NANO_MODEL_ID:
+                        result = _build_model_load_result(
+                            NANO_MODEL_ID, target_model_id, True, "model", mem_err
+                        )
+                        ml_models["last_fallback"] = result
+                        ml_models["last_error"] = None
+                        _log(
+                            f"[FALLBACK] {mem_err} Keeping {NANO_MODEL_ID} active on {result['device']}."
+                        )
+                        return result
+                    if not allow_fallback or target_model_id == NANO_MODEL_ID:
+                        if not has_active:
+                            ml_models["last_error"] = mem_err
+                        raise RuntimeError(mem_err)
+                    _log(f"[FALLBACK] {mem_err} Falling back to {NANO_MODEL_ID}...")
+                    errors.append(mem_err)
+                    skip_primary = True
 
-            cuda_available = torch.cuda.is_available()
+            if not skip_primary:
+                # If online and uncached heavy model, fetch files to disk first (no big RAM allocation)
+                if target_model_id != NANO_MODEL_ID and (not cached) and online_now:
+                    try:
+                        _download_model_files_only(target_model_id)
+                        cached = _is_model_cached(target_model_id)
+                    except Exception as exc:
+                        err_msg = f"Download failed: {type(exc).__name__}: {exc}"
+                        _log(f"[ERROR] {err_msg}")
+                        _release_exception_refs(exc)
+                        del exc
+                        if allow_fallback and has_active and active_id == NANO_MODEL_ID:
+                            result = _build_model_load_result(
+                                NANO_MODEL_ID, target_model_id, True, "model", err_msg
+                            )
+                            ml_models["last_fallback"] = result
+                            ml_models["last_error"] = None
+                            return result
+                        if not allow_fallback:
+                            if not has_active:
+                                ml_models["last_error"] = err_msg
+                            raise RuntimeError(err_msg)
+                        errors.append(err_msg)
+                        skip_primary = True
+
+            if not skip_primary:
+                _unload_active_model()
+                time.sleep(0.05)
+
             candidates: list[tuple[str, str, "torch.dtype", Optional[str]]] = []
 
             if not skip_primary:
-                if cuda_available:
-                    candidates.append((target_model_id, "cuda", torch.float16, None))
-                else:
-                    candidates.append((target_model_id, "cpu", torch.float32, None))
+                candidates.append((target_model_id, primary_device, primary_dtype, None))
 
             if allow_fallback:
                 if target_model_id != NANO_MODEL_ID:
@@ -504,6 +1041,25 @@ def _load_model_into_memory(target_model_id: str, allow_fallback: bool = True) -
                     _log(
                         f"[FALLBACK] Retrying with {cand_model} on {cand_device} ({cand_dtype})..."
                     )
+
+                # Re-verify memory headroom after unloading previous model & run isolated crash probe for 2B
+                if cand_model != NANO_MODEL_ID:
+                    post_ok, post_err = _check_memory_preflight(
+                        cand_model, cand_device, cand_dtype, reclaim_nano=False
+                    )
+                    if not post_ok and post_err:
+                        _log(f"[ERROR] Post-unload memory check failed for {cand_model}: {post_err}")
+                        errors.append(f"{cand_model} ({cand_device}): {post_err}")
+                        continue
+
+                    if not _SKIP_LOAD_PROBE and _is_model_cached(cand_model):
+                        probe_ok, probe_err = _probe_model_load_in_subprocess(
+                            cand_model, cand_device, cand_dtype, use_local_only=True
+                        )
+                        if not probe_ok:
+                            errors.append(f"{cand_model} ({cand_device}): {probe_err}")
+                            _release_memory(clear_cuda=True)
+                            continue
 
                 try:
                     processor, model, _ = _load_model_attempt(cand_model, cand_device, cand_dtype)
@@ -766,6 +1322,7 @@ async def health_check():
         "active_jobs": active_job_count,
         "last_fallback": ml_models.get("last_fallback"),
         "last_error": ml_models.get("last_error"),
+        "memory": _get_memory_snapshot(),
         "available_models": [
             {
                 "id": NANO_MODEL_ID,

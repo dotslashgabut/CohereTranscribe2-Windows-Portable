@@ -1855,6 +1855,7 @@
       toastHost: $("toastHost"),
     };
 
+    const DEFAULT_MODEL_ID = "CohereLabs/cohere-transcribe-2.0-nano";
     const STORAGE_KEY = "cohere_nano_settings_v4";
     const THEME_KEY = "cohere_theme_v1";
 
@@ -1913,7 +1914,12 @@
         els.apiBase.value = window.location.origin;
       }
 
-      if (saved.modelSelect) els.modelSelect.value = saved.modelSelect;
+      // Always start Web UI on Nano regardless of previous session selection
+      els.modelSelect.value = DEFAULT_MODEL_ID;
+      if (saved.modelSelect) {
+        delete saved.modelSelect;
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch (e) {}
+      }
       if (saved.language) els.language.value = saved.language;
       if (saved.transcriptMode) els.transcriptMode.value = saved.transcriptMode;
       if (saved.wordTimestamps !== undefined) els.wordTimestamps.checked = saved.wordTimestamps;
@@ -1939,7 +1945,6 @@
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
           apiBase: els.apiBase.value.trim(),
-          modelSelect: els.modelSelect.value,
           language: els.language.value,
           transcriptMode: els.transcriptMode.value,
           wordTimestamps: els.wordTimestamps.checked,
@@ -2128,7 +2133,7 @@
           els.modelCacheHint.classList.add("missing");
         }
       } else {
-        els.modelCacheHint.textContent = selected.includes("nano") ? "Main / Fast" : "2B Model";
+        els.modelCacheHint.textContent = selected.includes("nano") ? "Default: Nano" : "2B Model";
       }
     }
 
@@ -2147,16 +2152,21 @@
       }
     }
 
-    function formatFallbackMessage(fallbackType, activeModel, requestedModel, device) {
+    function formatFallbackMessage(fallbackType, activeModel, requestedModel, device, reason = "") {
       const reqLabel = formatModelShort(requestedModel);
       const actLabel = formatModelShort(activeModel);
+      let base;
       if (fallbackType === "model+device") {
-        return `Failed to load ${reqLabel} (and ${actLabel} on CUDA) — auto-switched to ${actLabel} on ${device}.`;
+        base = `Failed to load ${reqLabel} (and ${actLabel} on CUDA) — auto-switched to ${actLabel} on ${device}.`;
+      } else if (fallbackType === "device") {
+        base = `CUDA load failed — auto-switched ${actLabel} to ${device}.`;
+      } else {
+        base = `Failed to load ${reqLabel} — auto-switched back to ${actLabel} (${device}).`;
       }
-      if (fallbackType === "device") {
-        return `CUDA load failed — auto-switched ${actLabel} to ${device}.`;
-      }
-      return `Failed to load ${reqLabel} — auto-switched back to ${actLabel} (${device}).`;
+      const cleanReason = String(reason || "").split("|")[0].trim();
+      if (!cleanReason) return base;
+      const shortReason = cleanReason.length > 140 ? cleanReason.slice(0, 137) + "..." : cleanReason;
+      return `${base} (${shortReason})`;
     }
 
     async function checkHealth(syncDropdown = false) {
@@ -2224,10 +2234,11 @@
             data.fallback_type,
             data.model,
             data.requested_model || targetModel,
-            data.device
+            data.device,
+            data.fallback_reason
           );
           setStatus(msg, "warn", `${formatModelShort(data.model)} · ${data.device}`);
-          showToast(msg, "warn", 5200);
+          showToast(msg, "warn", 6200);
           await checkHealth(true);
         } else {
           syncModelSelection(data.model);
@@ -2237,8 +2248,12 @@
         }
       } catch (err) {
         setStatus(`Model switch error: ${err.message}`, "error");
-        showToast(err.message, "err", 4800);
+        showToast(err.message, "err", 5200);
         await checkHealth(true);
+        if (els.modelSelect.value === targetModel && targetModel !== DEFAULT_MODEL_ID) {
+          els.modelSelect.value = DEFAULT_MODEL_ID;
+          updateModelHint();
+        }
       } finally {
         setBusy(false);
       }
@@ -3034,7 +3049,7 @@ ${bodyContent}
         if (data.model_fallback) {
           const fb = data.model_fallback;
           syncModelSelection(fb.fallback_model);
-          const fbMsg = formatFallbackMessage(fb.type, fb.fallback_model, fb.requested_model, fb.device);
+          const fbMsg = formatFallbackMessage(fb.type, fb.fallback_model, fb.requested_model, fb.device, fb.reason);
           setStatus(`${fbMsg} Transcription complete (${file.name}).`, "warn", `${sec}s${chunkNote}${wordNote}`);
           showToast(fbMsg, "warn", 5200);
           checkHealth(true);
@@ -3114,7 +3129,7 @@ ${bodyContent}
         if (data.model_fallback) {
           const fb = data.model_fallback;
           syncModelSelection(fb.fallback_model);
-          const fbMsg = formatFallbackMessage(fb.type, fb.fallback_model, fb.requested_model, fb.device);
+          const fbMsg = formatFallbackMessage(fb.type, fb.fallback_model, fb.requested_model, fb.device, fb.reason);
           setStatus(`${fbMsg} Aligned ${data.words.length} words (${file.name}).`, "warn", `${sec}s${unaligned}`);
           showToast(fbMsg, "warn", 5200);
           checkHealth(true);
