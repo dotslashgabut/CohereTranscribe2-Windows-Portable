@@ -816,7 +816,14 @@
     }
 
     .btn-danger:hover:not(:disabled) {
-      opacity: 0.9;
+      filter: brightness(1.08);
+    }
+
+    .btn-danger:disabled {
+      opacity: 0.4;
+      color: var(--text-muted);
+      background: var(--surface-inset);
+      border-color: var(--border);
     }
 
     .btn-sm {
@@ -887,6 +894,12 @@
       border-color: var(--ok-border);
       background: var(--ok-bg);
       color: var(--ok);
+    }
+
+    .status-strip.warn {
+      border-color: var(--warn-border);
+      background: var(--warn-bg);
+      color: var(--warn);
     }
 
     .status-strip.error {
@@ -1319,6 +1332,11 @@
       color: #bbf7d0;
     }
 
+    .toast.warn {
+      border-color: var(--warn-border);
+      color: var(--warn);
+    }
+
     @keyframes toast-in {
       from { opacity: 0; transform: translateY(6px); }
       to { opacity: 1; transform: translateY(0); }
@@ -1602,7 +1620,12 @@
               <span id="runSpinner" class="spinner hidden"></span>
               <span id="runLabel">Start Transcription</span>
             </button>
-            <button type="button" id="cancelBtn" class="btn btn-danger hidden">Cancel</button>
+            <button type="button" id="cancelBtn" class="btn btn-danger" disabled title="Abort active transcription or alignment on the server">
+              <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
+                <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
+              </svg>
+              <span id="cancelLabel">Abort</span>
+            </button>
           </div>
         </div>
       </aside>
@@ -1791,6 +1814,7 @@
       runSpinner: $("runSpinner"),
       runLabel: $("runLabel"),
       cancelBtn: $("cancelBtn"),
+      cancelLabel: $("cancelLabel"),
       statusStrip: $("statusStrip"),
       statusSpinner: $("statusSpinner"),
       statusText: $("statusText"),
@@ -1835,6 +1859,9 @@
     const THEME_KEY = "cohere_theme_v1";
 
     let abortController = null;
+    let activeJobId = null;
+    let abortRequested = false;
+    let abortFallbackTimer = null;
     let lastResultJson = null;
     let wordElements = [];
     let rafId = null;
@@ -1860,7 +1887,7 @@
     els.themeDarkBtn.addEventListener("click", () => applyTheme("dark"));
     applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
 
-    function showToast(message, type = "") {
+    function showToast(message, type = "", durationMs = 2800) {
       const toast = document.createElement("div");
       toast.className = `toast ${type}`.trim();
       toast.textContent = message;
@@ -1869,7 +1896,7 @@
         toast.style.opacity = "0";
         toast.style.transition = "opacity 0.18s ease";
         setTimeout(() => toast.remove(), 200);
-      }, 2800);
+      }, durationMs);
     }
 
     function loadSettings() {
@@ -2038,12 +2065,29 @@
       els.statusSpinner.classList.toggle("hidden", state !== "busy");
     }
 
-    function setBusy(busy, busyLabel = "") {
+    function createJobId() {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        return window.crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+      }
+      return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    function clearAbortFallbackTimer() {
+      if (abortFallbackTimer) {
+        clearTimeout(abortFallbackTimer);
+        abortFallbackTimer = null;
+      }
+    }
+
+    function setBusy(busy, busyLabel = "", abortable = false) {
       isBusy = busy;
       els.runBtn.disabled = busy;
       els.modelSelect.disabled = busy;
       els.runSpinner.classList.toggle("hidden", !busy);
-      els.cancelBtn.classList.toggle("hidden", !busy);
+      els.cancelBtn.disabled = !(busy && abortable);
+      if (!busy || !abortRequested) {
+        els.cancelLabel.textContent = "Abort";
+      }
       if (busy && busyLabel) {
         els.runLabel.textContent = busyLabel;
       } else {
@@ -2052,6 +2096,7 @@
       if (!busy) {
         clearInterval(elapsedTimer);
         elapsedTimer = null;
+        clearAbortFallbackTimer();
       }
     }
 
@@ -2087,7 +2132,34 @@
       }
     }
 
-    async function checkHealth() {
+    function formatModelShort(modelId) {
+      if (!modelId) return "None";
+      return modelId.includes("nano") ? "Nano" : "2B";
+    }
+
+    function syncModelSelection(modelId) {
+      if (!modelId) return;
+      const hasOption = Array.from(els.modelSelect.options).some((opt) => opt.value === modelId);
+      if (hasOption) {
+        els.modelSelect.value = modelId;
+        saveSettings();
+        updateModelHint();
+      }
+    }
+
+    function formatFallbackMessage(fallbackType, activeModel, requestedModel, device) {
+      const reqLabel = formatModelShort(requestedModel);
+      const actLabel = formatModelShort(activeModel);
+      if (fallbackType === "model+device") {
+        return `Failed to load ${reqLabel} (and ${actLabel} on CUDA) — auto-switched to ${actLabel} on ${device}.`;
+      }
+      if (fallbackType === "device") {
+        return `CUDA load failed — auto-switched ${actLabel} to ${device}.`;
+      }
+      return `Failed to load ${reqLabel} — auto-switched back to ${actLabel} (${device}).`;
+    }
+
+    async function checkHealth(syncDropdown = false) {
       const base = getBaseUrl();
       els.serverBadge.className = "health-pill loading";
       els.serverBadgeText.textContent = "Checking...";
@@ -2104,10 +2176,16 @@
           updateModelHint();
         }
         if (res.ok && data.status === "ready") {
-          const shortName = (data.model || "").includes("nano") ? "Nano" : "2B";
+          if (syncDropdown && data.model) {
+            syncModelSelection(data.model);
+          }
+          const shortName = formatModelShort(data.model);
           const netMode = data.offline ? "Offline" : "Online";
           els.serverBadge.className = "health-pill online";
           els.serverBadgeText.textContent = `${netMode} · ${shortName} (${data.device})`;
+        } else if (data.status === "error") {
+          els.serverBadge.className = "health-pill offline";
+          els.serverBadgeText.textContent = "Model Error";
         } else {
           els.serverBadge.className = "health-pill loading";
           els.serverBadgeText.textContent = "Loading Model...";
@@ -2120,7 +2198,7 @@
       }
     }
 
-    els.serverBadge.addEventListener("click", checkHealth);
+    els.serverBadge.addEventListener("click", () => checkHealth(false));
 
     els.modelSelect.addEventListener("change", async () => {
       saveSettings();
@@ -2128,7 +2206,7 @@
       const targetModel = els.modelSelect.value;
       els.serverBadge.className = "health-pill loading";
       els.serverBadgeText.textContent = "Switching...";
-      setBusy(true, "Loading Model...");
+      setBusy(true, "Loading Model...", false);
       startElapsedTimer(`Loading ${targetModel}...`);
 
       try {
@@ -2137,15 +2215,30 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model: targetModel }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || "Failed to switch model.");
-        setStatus(`Active model ready: ${data.model}`, "success", data.device);
-        showToast(`Switched to ${data.model.includes("nano") ? "Nano" : "2B"} (${data.device})`, "ok");
-        await checkHealth();
+
+        if (data.fallback_used) {
+          syncModelSelection(data.model);
+          const msg = formatFallbackMessage(
+            data.fallback_type,
+            data.model,
+            data.requested_model || targetModel,
+            data.device
+          );
+          setStatus(msg, "warn", `${formatModelShort(data.model)} · ${data.device}`);
+          showToast(msg, "warn", 5200);
+          await checkHealth(true);
+        } else {
+          syncModelSelection(data.model);
+          setStatus(`Active model ready: ${data.model}`, "success", data.device);
+          showToast(`Switched to ${formatModelShort(data.model)} (${data.device})`, "ok");
+          await checkHealth(false);
+        }
       } catch (err) {
         setStatus(`Model switch error: ${err.message}`, "error");
-        showToast(err.message, "err");
-        await checkHealth();
+        showToast(err.message, "err", 4800);
+        await checkHealth(true);
       } finally {
         setBusy(false);
       }
@@ -2897,8 +2990,10 @@ ${bodyContent}
         return;
       }
 
+      const jobId = createJobId();
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("job_id", jobId);
       formData.append("model", els.modelSelect.value);
       formData.append("language", els.language.value);
       formData.append("transcript_mode", els.transcriptMode.value);
@@ -2911,7 +3006,10 @@ ${bodyContent}
       formData.append("repetition_penalty", els.repPenalty.value);
 
       abortController = new AbortController();
-      setBusy(true, "Transcribing...");
+      activeJobId = jobId;
+      abortRequested = false;
+      clearAbortFallbackTimer();
+      setBusy(true, "Transcribing...", true);
       const t0 = startElapsedTimer("Transcribing audio locally...");
 
       try {
@@ -2920,26 +3018,44 @@ ${bodyContent}
           body: formData,
           signal: abortController.signal,
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 499 || data.status === "aborted") {
+          setStatus("Transcription aborted.", "");
+          showToast("Transcription aborted.");
+          return;
+        }
         if (!res.ok) throw new Error(data.detail || "Transcription failed.");
 
         lastResultJson = data;
         const sec = ((performance.now() - t0) / 1000).toFixed(2);
         const chunkNote = data.chunks_processed > 1 ? ` · ${data.chunks_processed} chunks` : "";
         const wordNote = data.words && data.words.length ? ` · ${data.words.length} words` : "";
-        setStatus(`Transcription complete (${file.name})`, "success", `${sec}s${chunkNote}${wordNote}`);
         renderOutput(data);
-        showToast(`Done in ${sec}s`, "ok");
+        if (data.model_fallback) {
+          const fb = data.model_fallback;
+          syncModelSelection(fb.fallback_model);
+          const fbMsg = formatFallbackMessage(fb.type, fb.fallback_model, fb.requested_model, fb.device);
+          setStatus(`${fbMsg} Transcription complete (${file.name}).`, "warn", `${sec}s${chunkNote}${wordNote}`);
+          showToast(fbMsg, "warn", 5200);
+          checkHealth(true);
+        } else {
+          setStatus(`Transcription complete (${file.name})`, "success", `${sec}s${chunkNote}${wordNote}`);
+          showToast(`Done in ${sec}s`, "ok");
+        }
       } catch (err) {
         if (err.name === "AbortError") {
-          setStatus("Transcription canceled.", "");
+          setStatus("Transcription aborted.", "");
+          showToast("Transcription aborted.");
         } else {
           setStatus(`Error: ${err.message}`, "error");
           showToast(err.message, "err");
         }
       } finally {
-        setBusy(false);
+        clearAbortFallbackTimer();
+        activeJobId = null;
+        abortRequested = false;
         abortController = null;
+        setBusy(false);
       }
     }
 
@@ -2958,16 +3074,21 @@ ${bodyContent}
         return;
       }
 
+      const jobId = createJobId();
       const resolution = els.alignRes.value;
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("job_id", jobId);
       formData.append("model", els.modelSelect.value);
       formData.append("transcript", transcript);
       formData.append("language", els.language.value);
       formData.append("resolution", resolution);
 
       abortController = new AbortController();
-      setBusy(true, "Aligning...");
+      activeJobId = jobId;
+      abortRequested = false;
+      clearAbortFallbackTimer();
+      setBusy(true, "Aligning...", true);
       const t0 = startElapsedTimer(`Running Forced Alignment (${resolution})...`);
 
       try {
@@ -2976,7 +3097,12 @@ ${bodyContent}
           body: formData,
           signal: abortController.signal,
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 499 || data.status === "aborted") {
+          setStatus("Alignment aborted.", "");
+          showToast("Alignment aborted.");
+          return;
+        }
         if (!res.ok) throw new Error(data.detail || "Alignment failed.");
 
         lastResultJson = data;
@@ -2984,19 +3110,60 @@ ${bodyContent}
         const unaligned = data.unaligned_words && data.unaligned_words.length > 0
           ? ` · ${data.unaligned_words.length} unaligned`
           : "";
-        setStatus(`Aligned ${data.words.length} words (${file.name})`, "success", `${sec}s${unaligned}`);
         renderOutput(data);
-        showToast(`Aligned ${data.words.length} words in ${sec}s`, "ok");
+        if (data.model_fallback) {
+          const fb = data.model_fallback;
+          syncModelSelection(fb.fallback_model);
+          const fbMsg = formatFallbackMessage(fb.type, fb.fallback_model, fb.requested_model, fb.device);
+          setStatus(`${fbMsg} Aligned ${data.words.length} words (${file.name}).`, "warn", `${sec}s${unaligned}`);
+          showToast(fbMsg, "warn", 5200);
+          checkHealth(true);
+        } else {
+          setStatus(`Aligned ${data.words.length} words (${file.name})`, "success", `${sec}s${unaligned}`);
+          showToast(`Aligned ${data.words.length} words in ${sec}s`, "ok");
+        }
       } catch (err) {
         if (err.name === "AbortError") {
-          setStatus("Alignment canceled.", "");
+          setStatus("Alignment aborted.", "");
+          showToast("Alignment aborted.");
         } else {
           setStatus(`Alignment error: ${err.message}`, "error");
           showToast(err.message, "err");
         }
       } finally {
-        setBusy(false);
+        clearAbortFallbackTimer();
+        activeJobId = null;
+        abortRequested = false;
         abortController = null;
+        setBusy(false);
+      }
+    }
+
+    async function abortActiveJob() {
+      if (!activeJobId || abortRequested) return;
+      abortRequested = true;
+      const jobId = activeJobId;
+      els.cancelBtn.disabled = true;
+      els.cancelLabel.textContent = "Aborting...";
+      setStatus("Aborting job on server...", "busy", els.statusMeta.textContent);
+
+      // Fallback: if the server is in a non-interruptible step or lacks /abort, drop the fetch after 4s
+      clearAbortFallbackTimer();
+      abortFallbackTimer = setTimeout(() => {
+        if (abortController) abortController.abort();
+      }, 4000);
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/abort`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_id: jobId }),
+        });
+        if (!res.ok && abortController) {
+          abortController.abort();
+        }
+      } catch {
+        if (abortController) abortController.abort();
       }
     }
 
@@ -3005,9 +3172,7 @@ ${bodyContent}
       else runTranscribe();
     });
 
-    els.cancelBtn.addEventListener("click", () => {
-      if (abortController) abortController.abort();
-    });
+    els.cancelBtn.addEventListener("click", abortActiveJob);
 
     function downloadFile(content, filename, type) {
       const blob = new Blob([content], { type });

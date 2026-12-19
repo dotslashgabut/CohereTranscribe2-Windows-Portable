@@ -1,3 +1,4 @@
+import asyncio
 import gc
 import inspect
 import math
@@ -10,6 +11,8 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
+import uuid
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -73,11 +76,17 @@ import torch
 _log(f"      -> PyTorch {torch.__version__} loaded (CUDA available: {torch.cuda.is_available()}).")
 
 _log("[3/5] Importing FastAPI & Transformers...")
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+try:
+    from transformers import StoppingCriteria, StoppingCriteriaList
+except ImportError:
+    class StoppingCriteria:
+        pass
+    StoppingCriteriaList = None
 _log("      -> FastAPI & Transformers loaded.")
 
 try:
@@ -118,8 +127,143 @@ DEFAULT_MODEL_ID = (
 ml_models = {
     "active_model_id": DEFAULT_MODEL_ID,
     "loading": False,
+    "last_fallback": None,
+    "last_error": None,
 }
+# Lock ordering invariant: always acquire _inference_lock BEFORE _model_lock.
+# _jobs_lock is a leaf lock (never acquire another lock while holding it).
+_inference_lock = threading.Lock()
 _model_lock = threading.Lock()
+_jobs_lock = threading.Lock()
+_active_jobs: dict[str, dict] = {}
+_pre_aborted_jobs: dict[str, float] = {}
+_PRE_ABORT_TTL_SEC = 60.0
+
+
+class _JobAbortedError(Exception):
+    """Raised when an active transcription or alignment job is aborted."""
+
+
+def _check_abort(abort_event: Optional[threading.Event], stage: str = ""):
+    if abort_event is not None and abort_event.is_set():
+        detail = f"Job aborted during {stage}." if stage else "Job aborted."
+        raise _JobAbortedError(detail)
+
+
+class _AbortStoppingCriteria(StoppingCriteria):
+    """Interrupts model.generate() between token steps once abort_event is set."""
+
+    def __init__(self, abort_event: threading.Event):
+        self.abort_event = abort_event
+
+    def __call__(self, input_ids, scores, **kwargs):
+        if self.abort_event.is_set():
+            raise _JobAbortedError("Transcription aborted during token generation.")
+        if hasattr(input_ids, "shape") and hasattr(input_ids, "device"):
+            return torch.zeros((input_ids.shape[0],), dtype=torch.bool, device=input_ids.device)
+        return False
+
+
+def _normalize_job_id(raw_job_id: Optional[str]) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "", (raw_job_id or "").strip())[:64]
+    return cleaned or uuid.uuid4().hex[:12]
+
+
+def _purge_stale_pre_aborts(now: float):
+    expired = [jid for jid, ts in _pre_aborted_jobs.items() if now - ts > _PRE_ABORT_TTL_SEC]
+    for jid in expired:
+        _pre_aborted_jobs.pop(jid, None)
+
+
+def _register_job(job_id: str, mode: str, filename: str) -> threading.Event:
+    abort_event = threading.Event()
+    now = time.monotonic()
+    with _jobs_lock:
+        _purge_stale_pre_aborts(now)
+        if job_id in _pre_aborted_jobs:
+            _pre_aborted_jobs.pop(job_id, None)
+            abort_event.set()
+        _active_jobs[job_id] = {
+            "job_id": job_id,
+            "mode": mode,
+            "filename": filename or "audio",
+            "abort_event": abort_event,
+            "started_at": now,
+        }
+    return abort_event
+
+
+def _unregister_job(job_id: str):
+    with _jobs_lock:
+        _active_jobs.pop(job_id, None)
+
+
+def _request_abort(job_id: Optional[str] = None) -> tuple[str, list[str], int]:
+    """Signal abort for a specific job_id (or all active jobs when omitted)."""
+    now = time.monotonic()
+    with _jobs_lock:
+        _purge_stale_pre_aborts(now)
+        if job_id:
+            cleaned = re.sub(r"[^A-Za-z0-9._-]", "", job_id.strip())[:64]
+            job = _active_jobs.get(cleaned)
+            if job is not None:
+                job["abort_event"].set()
+                return "aborting", [cleaned], 1
+            if cleaned:
+                _pre_aborted_jobs[cleaned] = now
+                return "pre_aborted", [cleaned], 0
+            return "idle", [], 0
+
+        if not _active_jobs:
+            return "idle", [], 0
+        aborted_ids = []
+        for jid, job in _active_jobs.items():
+            job["abort_event"].set()
+            aborted_ids.append(jid)
+        return "aborting", aborted_ids, len(aborted_ids)
+
+
+def _acquire_inference_lock(abort_event: Optional[threading.Event]):
+    while not _inference_lock.acquire(timeout=0.15):
+        _check_abort(abort_event, "queue")
+
+
+def _cleanup_cuda_after_abort():
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _remove_temp_file(path: Optional[str]):
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+async def _await_job_with_disconnect_watch(
+    request: Request,
+    job_id: str,
+    abort_event: threading.Event,
+    task: "asyncio.Task",
+):
+    """Wait for a worker-thread inference task while aborting on client disconnect."""
+    while not task.done():
+        try:
+            if await request.is_disconnected():
+                if not abort_event.is_set():
+                    _log(f"[ABORT] Client disconnected for job {job_id}; signaling abort.")
+                    abort_event.set()
+                break
+        except Exception:
+            pass
+        done, _ = await asyncio.wait({task}, timeout=0.2)
+        if done:
+            break
+    return await task
 
 
 def _resolve_model_id(model_name: Optional[str]) -> str:
@@ -151,65 +295,249 @@ def _set_runtime_offline(offline: bool):
         hf_constants.HF_HUB_OFFLINE = offline
 
 
-def _load_model_into_memory(target_model_id: str):
-    """Thread-safe model loader/switcher that unloads the previous model before loading the target."""
+def _release_exception_refs(exc: BaseException):
+    """Clear traceback frame locals so failed GPU allocations are eligible for GC immediately."""
+    seen = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        tb = getattr(cur, "__traceback__", None)
+        if tb is not None:
+            try:
+                traceback.clear_frames(tb)
+            except Exception:
+                pass
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+
+
+def _release_memory(clear_cuda: bool = True):
+    """Collect Python garbage and flush PyTorch's CUDA caching allocator safely."""
+    gc.collect()
+    if clear_cuda and torch.cuda.is_available():
+        try:
+            torch.cuda.synchronize()
+        except Exception:
+            pass
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+def _unload_active_model():
+    """Drop the currently loaded model/processor from memory before loading another."""
+    old_model = ml_models.pop("model", None)
+    old_proc = ml_models.pop("processor", None)
+    ml_models.pop("active_model_id", None)
+    del old_model, old_proc
+    _release_memory(clear_cuda=True)
+
+
+def _build_model_load_result(
+    active_model_id: str,
+    requested_model_id: str,
+    fallback_used: bool,
+    fallback_type: Optional[str],
+    fallback_reason: Optional[str],
+) -> dict:
+    device = str(ml_models["model"].device) if "model" in ml_models else "none"
+    return {
+        "model": active_model_id,
+        "requested_model": requested_model_id,
+        "device": device,
+        "cached": _is_model_cached(active_model_id),
+        "offline": IS_OFFLINE,
+        "fallback_used": fallback_used,
+        "fallback_type": fallback_type,
+        "fallback_reason": fallback_reason,
+    }
+
+
+def _format_fallback_payload(load_info: Optional[dict]) -> Optional[dict]:
+    if not load_info or not load_info.get("fallback_used"):
+        return None
+    return {
+        "requested_model": load_info.get("requested_model"),
+        "fallback_model": load_info.get("model"),
+        "device": load_info.get("device"),
+        "type": load_info.get("fallback_type"),
+        "reason": load_info.get("fallback_reason"),
+    }
+
+
+def _build_response_headers(job_id: str, load_info: Optional[dict]) -> dict[str, str]:
+    headers = {"X-Job-Id": job_id}
+    if load_info:
+        if load_info.get("model"):
+            headers["X-Model-Used"] = str(load_info["model"])
+        if load_info.get("fallback_used"):
+            headers["X-Model-Fallback"] = "1"
+            if load_info.get("fallback_type"):
+                headers["X-Model-Fallback-Type"] = str(load_info["fallback_type"])
+    return headers
+
+
+def _check_model_availability(target_model_id: str) -> tuple[bool, bool, Optional[str]]:
+    """Return (cached, online_now, error_message_if_unavailable)."""
+    cached = _is_model_cached(target_model_id)
+    online_now = False if cached else _can_reach_hf_hub()
+    if not cached and not online_now:
+        hint = (
+            "Connect to the internet or run download_model_2b.bat first."
+            if target_model_id == FULL_2B_MODEL_ID
+            else "Connect to the internet to download the model weights first."
+        )
+        return (
+            False,
+            False,
+            f"Model '{target_model_id}' is not cached in '{HF_CACHE_DIR}' and no internet connection was detected. {hint}",
+        )
+    return cached, online_now, None
+
+
+def _load_model_attempt(target_model_id: str, device: str, dtype):
+    """Single attempt to load processor and model onto the given device without fallback."""
+    cached, online_now, unavail_err = _check_model_availability(target_model_id)
+    if unavail_err:
+        raise RuntimeError(unavail_err)
+
+    # Use local_files_only=True whenever cached so offline/online runs never stall on Hub API retries
+    use_local_only = cached or (not online_now)
+    _set_runtime_offline(use_local_only)
+
+    mode_label = "offline/local cache" if use_local_only else "online Hub download"
+    load_t0 = time.perf_counter()
+    _log(f"[5/5] Loading {target_model_id} on {device} ({dtype}) [{mode_label}]...")
+
+    processor = None
+    model = None
+    try:
+        processor = AutoProcessor.from_pretrained(
+            target_model_id,
+            local_files_only=use_local_only,
+        )
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(
+            target_model_id,
+            dtype=dtype,
+            local_files_only=use_local_only,
+        )
+        model = model.to(device)
+
+        # Clear default max_length=512 from generation_config so max_new_tokens does not emit warnings
+        if getattr(model, "generation_config", None) is not None:
+            model.generation_config.max_length = None
+
+        _log(f"      -> Model ready: {target_model_id} on {device} in {time.perf_counter() - load_t0:.1f}s!")
+        return processor, model, use_local_only
+    except Exception:
+        model = None
+        processor = None
+        raise
+
+
+def _load_model_into_memory(target_model_id: str, allow_fallback: bool = True) -> dict:
+    """Thread-safe model loader/switcher with auto-fallback to Nano (CUDA) then Nano (CPU)."""
     with _model_lock:
-        if (
-            ml_models.get("active_model_id") == target_model_id
-            and "model" in ml_models
-            and "processor" in ml_models
-        ):
-            return
+        active_id = ml_models.get("active_model_id")
+        has_active = "model" in ml_models and "processor" in ml_models
+        if has_active and active_id == target_model_id:
+            ml_models["last_error"] = None
+            return _build_model_load_result(target_model_id, target_model_id, False, None, None)
 
         ml_models["loading"] = True
         try:
-            cached = _is_model_cached(target_model_id)
-            online_now = False if cached else _can_reach_hf_hub()
+            errors: list[str] = []
+            _, _, unavail_err = _check_model_availability(target_model_id)
 
-            if not cached and not online_now:
-                raise RuntimeError(
-                    f"Model '{target_model_id}' is not cached in '{HF_CACHE_DIR}' and no internet connection was detected. "
-                    "Connect to the internet or run download_model_2b.bat first."
-                )
+            if unavail_err:
+                # Never unload a healthy Nano model just because an uncached target cannot be downloaded offline
+                if allow_fallback and has_active and active_id == NANO_MODEL_ID:
+                    result = _build_model_load_result(NANO_MODEL_ID, target_model_id, True, "model", unavail_err)
+                    ml_models["last_fallback"] = result
+                    ml_models["last_error"] = None
+                    _log(
+                        f"[FALLBACK] {unavail_err} Keeping {NANO_MODEL_ID} active on {result['device']}."
+                    )
+                    return result
 
-            # Use local_files_only=True whenever cached so offline/online runs never stall on Hub API retries
-            use_local_only = cached or (not online_now)
-            _set_runtime_offline(use_local_only)
+                if not allow_fallback or target_model_id == NANO_MODEL_ID:
+                    if not has_active:
+                        ml_models["last_error"] = unavail_err
+                    raise RuntimeError(unavail_err)
 
-            # Release previous model from VRAM/RAM before loading another model
-            old_model = ml_models.pop("model", None)
-            old_proc = ml_models.pop("processor", None)
-            del old_model, old_proc
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+                # Cold boot requesting uncached 2B offline: skip straight to Nano fallback ladder
+                _log(f"[FALLBACK] {unavail_err} Trying {NANO_MODEL_ID} instead...")
+                errors.append(unavail_err)
+                skip_primary = True
+            else:
+                skip_primary = False
+                _unload_active_model()
 
-            use_cuda = torch.cuda.is_available()
-            device = "cuda" if use_cuda else "cpu"
-            dtype = torch.float16 if use_cuda else torch.float32
+            cuda_available = torch.cuda.is_available()
+            candidates: list[tuple[str, str, "torch.dtype", Optional[str]]] = []
 
-            mode_label = "offline/local cache" if use_local_only else "online Hub download"
-            load_t0 = time.perf_counter()
-            _log(f"[5/5] Loading {target_model_id} on {device} ({dtype}) [{mode_label}]...")
+            if not skip_primary:
+                if cuda_available:
+                    candidates.append((target_model_id, "cuda", torch.float16, None))
+                else:
+                    candidates.append((target_model_id, "cpu", torch.float32, None))
 
-            processor = AutoProcessor.from_pretrained(
-                target_model_id,
-                local_files_only=use_local_only,
-            )
-            model = AutoModelForSpeechSeq2Seq.from_pretrained(
-                target_model_id,
-                dtype=dtype,
-                local_files_only=use_local_only,
-            ).to(device)
+            if allow_fallback:
+                if target_model_id != NANO_MODEL_ID:
+                    if cuda_available:
+                        candidates.append((NANO_MODEL_ID, "cuda", torch.float16, "model"))
+                        candidates.append((NANO_MODEL_ID, "cpu", torch.float32, "model+device"))
+                    else:
+                        candidates.append((NANO_MODEL_ID, "cpu", torch.float32, "model"))
+                elif cuda_available:
+                    candidates.append((NANO_MODEL_ID, "cpu", torch.float32, "device"))
 
-            # Clear default max_length=512 from generation_config so max_new_tokens does not emit warnings
-            if getattr(model, "generation_config", None) is not None:
-                model.generation_config.max_length = None
+            for cand_model, cand_device, cand_dtype, fallback_type in candidates:
+                if fallback_type is not None:
+                    _, _, fb_unavail = _check_model_availability(cand_model)
+                    if fb_unavail:
+                        errors.append(fb_unavail)
+                        _log(f"[FALLBACK] Skipping {cand_model} on {cand_device}: {fb_unavail}")
+                        if cand_model == NANO_MODEL_ID:
+                            break
+                        continue
+                    _log(
+                        f"[FALLBACK] Retrying with {cand_model} on {cand_device} ({cand_dtype})..."
+                    )
 
-            ml_models["processor"] = processor
-            ml_models["model"] = model
-            ml_models["active_model_id"] = target_model_id
-            _log(f"      -> Model ready: {target_model_id} on {device} in {time.perf_counter() - load_t0:.1f}s!")
+                try:
+                    processor, model, _ = _load_model_attempt(cand_model, cand_device, cand_dtype)
+                    ml_models["processor"] = processor
+                    ml_models["model"] = model
+                    ml_models["active_model_id"] = cand_model
+                    ml_models["last_error"] = None
+
+                    if fallback_type is not None:
+                        reason = " | ".join(errors)
+                        result = _build_model_load_result(
+                            cand_model, target_model_id, True, fallback_type, reason
+                        )
+                        ml_models["last_fallback"] = result
+                        _log(
+                            f"[FALLBACK] Recovered without restart! Active model: {cand_model} on {result['device']} ({fallback_type})."
+                        )
+                        return result
+
+                    ml_models["last_fallback"] = None
+                    return _build_model_load_result(
+                        cand_model, target_model_id, False, None, None
+                    )
+                except Exception as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    _log(f"[ERROR] Failed to load {cand_model} on {cand_device}: {err_msg}")
+                    errors.append(f"{cand_model} ({cand_device}): {err_msg}")
+                    _release_exception_refs(exc)
+                    del exc
+                    _release_memory(clear_cuda=True)
+
+            combined = " | ".join(errors) or f"Failed to load {target_model_id}."
+            ml_models["last_error"] = combined
+            raise RuntimeError(combined)
         finally:
             ml_models["loading"] = False
 
@@ -360,7 +688,12 @@ def _open_browser_when_ready(host: str = "127.0.0.1", port: int = 8000):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _log("[4/5] Uvicorn lifespan started; preparing default model...")
-    _load_model_into_memory(DEFAULT_MODEL_ID)
+    boot_info = _load_model_into_memory(DEFAULT_MODEL_ID, allow_fallback=True)
+    if boot_info.get("fallback_used"):
+        _log(
+            f"[FALLBACK] Startup recovered on {boot_info['model']} ({boot_info['device']}): "
+            f"{boot_info['fallback_reason']}"
+        )
     _log("Server ready! Opening http://127.0.0.1:8000 ...")
     threading.Thread(target=_open_browser_when_ready, daemon=True).start()
     yield
@@ -376,11 +709,13 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Job-Id", "X-Model-Used", "X-Model-Fallback", "X-Model-Fallback-Type"],
 )
 
 
 class SwitchModelRequest(BaseModel):
     model: str = NANO_MODEL_ID
+    allow_fallback: bool = True
 
 
 @app.get("/")
@@ -409,15 +744,28 @@ async def favicon():
 
 @app.get("/health")
 async def health_check():
-    ready = "model" in ml_models and "processor" in ml_models and not ml_models.get("loading", False)
+    loading = bool(ml_models.get("loading", False))
+    has_model = "model" in ml_models and "processor" in ml_models
+    ready = has_model and not loading
+    if loading:
+        status = "loading"
+    elif ready:
+        status = "ready"
+    else:
+        status = "error"
     device = str(ml_models["model"].device) if "model" in ml_models else "none"
-    active_model = ml_models.get("active_model_id", DEFAULT_MODEL_ID)
+    active_model = ml_models.get("active_model_id") if has_model else None
+    with _jobs_lock:
+        active_job_count = len(_active_jobs)
     return {
-        "status": "ready" if ready else "loading",
+        "status": status,
         "device": device,
         "model": active_model,
         "default_model": NANO_MODEL_ID,
         "offline": IS_OFFLINE,
+        "active_jobs": active_job_count,
+        "last_fallback": ml_models.get("last_fallback"),
+        "last_error": ml_models.get("last_error"),
         "available_models": [
             {
                 "id": NANO_MODEL_ID,
@@ -437,21 +785,75 @@ async def health_check():
     }
 
 
+@app.get("/jobs")
+async def list_active_jobs():
+    now = time.monotonic()
+    with _jobs_lock:
+        jobs = [
+            {
+                "job_id": j["job_id"],
+                "mode": j["mode"],
+                "filename": j["filename"],
+                "elapsed_sec": round(max(0.0, now - j["started_at"]), 2),
+                "abort_requested": j["abort_event"].is_set(),
+            }
+            for j in _active_jobs.values()
+        ]
+    return {"active_jobs": jobs}
+
+
+@app.post("/abort")
+async def abort_job(request: Request, job_id: Optional[str] = None):
+    target_job_id = job_id
+    if not target_job_id:
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            try:
+                body = await request.json()
+                if isinstance(body, dict) and body.get("job_id"):
+                    target_job_id = str(body["job_id"])
+            except Exception:
+                pass
+        elif "form" in ctype:
+            try:
+                form = await request.form()
+                raw = form.get("job_id")
+                if raw:
+                    target_job_id = str(raw)
+            except Exception:
+                pass
+
+    status, job_ids, aborted_count = _request_abort(target_job_id)
+    if aborted_count > 0:
+        _log(f"[ABORT] Requested abort for job(s): {', '.join(job_ids)}")
+    elif status == "pre_aborted":
+        _log(f"[ABORT] Pre-aborted pending upload job: {job_ids[0]}")
+
+    return {
+        "status": status,
+        "aborted_count": aborted_count,
+        "job_ids": job_ids,
+    }
+
+
+def _switch_model_sync(target_model_id: str, allow_fallback: bool = True) -> dict:
+    with _inference_lock:
+        return _load_model_into_memory(target_model_id, allow_fallback=allow_fallback)
+
+
 @app.post("/models/switch")
 async def switch_model(req: SwitchModelRequest):
     target_model_id = _resolve_model_id(req.model)
     try:
-        _load_model_into_memory(target_model_id)
+        load_info = await asyncio.to_thread(
+            _switch_model_sync, target_model_id, req.allow_fallback
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load {target_model_id}: {e}")
 
-    device = str(ml_models["model"].device) if "model" in ml_models else "none"
     return {
         "status": "ready",
-        "model": target_model_id,
-        "device": device,
-        "cached": _is_model_cached(target_model_id),
-        "offline": IS_OFFLINE,
+        **load_info,
     }
 
 
@@ -560,8 +962,14 @@ def _wrap_alignment_output(raw_logits):
     )
 
 
-def _compute_alignment_logits(asr_model, inputs, resolution: str = "10ms"):
+def _compute_alignment_logits(
+    asr_model,
+    inputs,
+    resolution: str = "10ms",
+    abort_event: Optional[threading.Event] = None,
+):
     """Compute 10ms or 80ms alignment outputs for standalone forced alignment or fallback."""
+    _check_abort(abort_event, "alignment setup")
     if resolution == "80ms" and hasattr(asr_model, "get_word_timestamp_logits"):
         method = asr_model.get_word_timestamp_logits
     else:
@@ -571,11 +979,13 @@ def _compute_alignment_logits(asr_model, inputs, resolution: str = "10ms"):
 
     call_kwargs = {}
     if "encoder_outputs" in params:
+        _check_abort(abort_event, "alignment encoder")
         call_kwargs["encoder_outputs"] = asr_model.model.encoder(
             inputs.input_features,
             attention_mask=inputs.attention_mask,
             output_hidden_states=True,
         )
+    _check_abort(abort_event, "alignment logits")
     if "input_features" in params:
         call_kwargs["input_features"] = inputs.input_features
     if "attention_mask" in params and getattr(inputs, "attention_mask", None) is not None:
@@ -584,6 +994,7 @@ def _compute_alignment_logits(asr_model, inputs, resolution: str = "10ms"):
         call_kwargs["return_dict"] = True
 
     raw_logits = method(**call_kwargs)
+    _check_abort(abort_event, "alignment logits")
     return _wrap_alignment_output(raw_logits)
 
 
@@ -715,16 +1126,24 @@ def _extract_word_timestamps(
     resolved_language: str,
     resolution: str = "10ms",
     generate_outputs=None,
+    abort_event: Optional[threading.Event] = None,
 ) -> list:
     """Align words using single-pass generate alignment logits (or encoder fallback)."""
+    _check_abort(abort_event, "word timestamp alignment")
     if not transcript_text.strip():
         return []
 
     alignment_logits = _extract_alignment_from_generate_outputs(generate_outputs)
     if alignment_logits is None:
         with torch.inference_mode():
-            alignment_logits = _compute_alignment_logits(asr_model, inputs, resolution=resolution)
+            alignment_logits = _compute_alignment_logits(
+                asr_model,
+                inputs,
+                resolution=resolution,
+                abort_event=abort_event,
+            )
 
+    _check_abort(abort_event, "word timestamp alignment")
     aligned_raw = _run_align_word_timestamps(
         processor,
         alignment_logits,
@@ -732,6 +1151,7 @@ def _extract_word_timestamps(
         inputs,
         resolved_language,
     )
+    _check_abort(abort_event, "word timestamp alignment")
     words, _, _ = _normalize_aligned_result(aligned_raw)
     return words
 
@@ -747,16 +1167,32 @@ def _supports_generate_kwarg(asr_model, kwarg_name: str) -> bool:
     return gen_cfg is not None and hasattr(gen_cfg, kwarg_name)
 
 
-def _ensure_requested_model(requested_model: Optional[str]) -> str:
+def _supports_generate_param(asr_model, param_name: str) -> bool:
+    """Check if model.generate() accepts a standard HF parameter directly or via **kwargs."""
+    try:
+        params = inspect.signature(asr_model.generate).parameters
+        if param_name in params:
+            return True
+        return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        return False
+
+
+def _ensure_requested_model(requested_model: Optional[str]) -> dict:
     """Switch active model if requested_model differs from currently loaded model."""
     target_id = _resolve_model_id(requested_model)
-    if ml_models.get("active_model_id") != target_id or "model" not in ml_models:
-        _load_model_into_memory(target_id)
-    return target_id
+    if (
+        ml_models.get("active_model_id") != target_id
+        or "model" not in ml_models
+        or "processor" not in ml_models
+    ):
+        return _load_model_into_memory(target_id, allow_fallback=True)
+    return _build_model_load_result(target_id, target_id, False, None, None)
 
 
-async def _run_transcription(
-    file: UploadFile,
+def _run_transcription_sync(
+    tmp_path: str,
+    filename: str,
     requested_model: Optional[str],
     language: str,
     transcript_mode: str,
@@ -767,24 +1203,30 @@ async def _run_transcription(
     num_beams: int,
     temperature: float,
     repetition_penalty: float,
+    job_id: str,
+    abort_event: threading.Event,
 ):
-    active_model_id = _ensure_requested_model(requested_model)
-    processor = ml_models.get("processor")
-    asr_model = ml_models.get("model")
-
-    if not processor or not asr_model:
-        raise HTTPException(status_code=503, detail="Model is not ready yet.")
-
-    suffix = os.path.splitext(file.filename or "audio.wav")[1] or ".wav"
-    tmp_path = None
     extra_wav_path = None
+    aborted = False
+    lock_acquired = False
 
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(await file.read())
-            tmp_path = tmp.name
+        _check_abort(abort_event, "upload")
+        _acquire_inference_lock(abort_event)
+        lock_acquired = True
+        _check_abort(abort_event, "model setup")
 
+        load_info = _ensure_requested_model(requested_model)
+        active_model_id = load_info["model"]
+        processor = ml_models.get("processor")
+        asr_model = ml_models.get("model")
+
+        if not processor or not asr_model:
+            raise HTTPException(status_code=503, detail="Model is not ready yet.")
+
+        _check_abort(abort_event, "audio decoding")
         decodable_path, extra_wav_path = _prepare_decodable_audio(tmp_path)
+        _check_abort(abort_event, "preprocessing")
 
         req_kwargs = _build_processor_kwargs(
             processor,
@@ -797,6 +1239,7 @@ async def _run_transcription(
             decodable_path,
             **req_kwargs,
         ).to(asr_model.device, dtype=asr_model.dtype)
+        _check_abort(abort_event, "preprocessing")
 
         # Ensure generation_config has max_length=None so max_new_tokens never emits conflict warnings
         if getattr(asr_model, "generation_config", None) is not None:
@@ -821,9 +1264,27 @@ async def _run_transcription(
             elif _supports_generate_kwarg(asr_model, "return_alignment_logits"):
                 gen_kwargs["return_alignment_logits"] = True
 
-        with torch.inference_mode():
-            outputs = asr_model.generate(**inputs, **gen_kwargs)
+        # Attach token-level abort hook without polluting reported params dict
+        call_gen_kwargs = dict(gen_kwargs)
+        used_stopping_criteria = False
+        if StoppingCriteriaList is not None and _supports_generate_param(asr_model, "stopping_criteria"):
+            call_gen_kwargs["stopping_criteria"] = StoppingCriteriaList(
+                [_AbortStoppingCriteria(abort_event)]
+            )
+            used_stopping_criteria = True
 
+        _check_abort(abort_event, "token generation")
+        with torch.inference_mode():
+            try:
+                outputs = asr_model.generate(**inputs, **call_gen_kwargs)
+            except TypeError as te:
+                if used_stopping_criteria and "stopping_criteria" in str(te):
+                    _check_abort(abort_event, "token generation")
+                    outputs = asr_model.generate(**inputs, **gen_kwargs)
+                else:
+                    raise
+
+        _check_abort(abort_event, "decoding")
         text = _decode_all_chunks(processor, outputs, inputs)
         resolved_lang = _resolve_language(processor, language, outputs=outputs, fallback_text=text)
 
@@ -836,28 +1297,107 @@ async def _run_transcription(
                 resolved_language=resolved_lang,
                 resolution=resolution,
                 generate_outputs=outputs,
+                abort_event=abort_event,
             )
             if enable_words
             else []
         )
 
+        _check_abort(abort_event, "finalizing")
         audio_duration = _get_audio_duration(decodable_path)
         num_chunks = int(inputs.input_features.shape[0]) if hasattr(inputs, "input_features") else 1
-        return text, words, gen_kwargs, num_chunks, resolved_lang, active_model_id, audio_duration
+        return text, words, gen_kwargs, num_chunks, resolved_lang, active_model_id, audio_duration, load_info
 
+    except _JobAbortedError:
+        aborted = True
+        _log(f"[ABORT] Transcription job {job_id} aborted ({filename}).")
+        raise
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        if extra_wav_path and os.path.exists(extra_wav_path):
-            os.remove(extra_wav_path)
-        if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        _remove_temp_file(extra_wav_path)
+        _remove_temp_file(tmp_path)
+        if aborted:
+            _cleanup_cuda_after_abort()
+        if lock_acquired:
+            _inference_lock.release()
+
+
+async def _run_transcription(
+    request: Request,
+    file: UploadFile,
+    requested_model: Optional[str],
+    language: str,
+    transcript_mode: str,
+    punctuation: bool,
+    enable_words: bool,
+    resolution: str,
+    max_new_tokens: int,
+    num_beams: int,
+    temperature: float,
+    repetition_penalty: float,
+    raw_job_id: Optional[str] = None,
+):
+    job_id = _normalize_job_id(raw_job_id)
+    filename = file.filename or "audio.wav"
+    abort_event = _register_job(job_id, "transcribe", filename)
+    suffix = os.path.splitext(filename)[1] or ".wav"
+    tmp_path = None
+    handed_off = False
+
+    try:
+        _check_abort(abort_event, "upload")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(await file.read())
+            tmp_path = tmp.name
+
+        _check_abort(abort_event, "upload")
+
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                _run_transcription_sync,
+                tmp_path,
+                filename,
+                requested_model,
+                language,
+                transcript_mode,
+                punctuation,
+                enable_words,
+                resolution,
+                max_new_tokens,
+                num_beams,
+                temperature,
+                repetition_penalty,
+                job_id,
+                abort_event,
+            )
+        )
+        handed_off = True
+        result = await _await_job_with_disconnect_watch(request, job_id, abort_event, task)
+        return job_id, result
+    finally:
+        if not handed_off:
+            _remove_temp_file(tmp_path)
+        _unregister_job(job_id)
+
+
+def _aborted_response(job_id: str, exc: _JobAbortedError) -> JSONResponse:
+    return JSONResponse(
+        status_code=499,
+        content={
+            "status": "aborted",
+            "job_id": job_id,
+            "detail": str(exc) or "Job aborted.",
+        },
+        headers={"X-Job-Id": job_id},
+    )
 
 
 @app.post("/transcribe")
 async def transcribe_audio(
+    request: Request,
     file: UploadFile = File(...),
     model: Optional[str] = Form(None),
     language: str = Form("auto"),
@@ -869,24 +1409,34 @@ async def transcribe_audio(
     num_beams: int = Form(1),
     temperature: float = Form(0.0),
     repetition_penalty: float = Form(1.0),
+    job_id: Optional[str] = Form(None),
 ):
-    text, words, gen_kwargs, num_chunks, resolved_lang, active_model_id, audio_duration = await _run_transcription(
-        file,
-        model,
-        language,
-        transcript_mode,
-        punctuation,
-        word_timestamps,
-        resolution,
-        max_new_tokens,
-        num_beams,
-        temperature,
-        repetition_penalty,
-    )
-    return {
+    resolved_job_id = _normalize_job_id(job_id)
+    try:
+        resolved_job_id, result = await _run_transcription(
+            request,
+            file,
+            model,
+            language,
+            transcript_mode,
+            punctuation,
+            word_timestamps,
+            resolution,
+            max_new_tokens,
+            num_beams,
+            temperature,
+            repetition_penalty,
+            raw_job_id=resolved_job_id,
+        )
+    except _JobAbortedError as exc:
+        return _aborted_response(resolved_job_id, exc)
+
+    text, words, gen_kwargs, num_chunks, resolved_lang, active_model_id, audio_duration, load_info = result
+    payload = {
         "status": "success",
         "mode": "transcribe",
         "model": active_model_id,
+        "device": load_info["device"],
         "filename": file.filename,
         "language": resolved_lang,
         "transcript_mode": transcript_mode,
@@ -897,10 +1447,18 @@ async def transcribe_audio(
         "text": text,
         "words": words,
     }
+    fallback_payload = _format_fallback_payload(load_info)
+    if fallback_payload:
+        payload["model_fallback"] = fallback_payload
+    return JSONResponse(
+        content=payload,
+        headers=_build_response_headers(resolved_job_id, load_info),
+    )
 
 
 @app.post("/v2/audio/transcriptions")
 async def transcribe_v2_compatible(
+    request: Request,
     file: UploadFile = File(...),
     model: Optional[str] = Form(None),
     language: str = Form("auto"),
@@ -914,35 +1472,46 @@ async def transcribe_v2_compatible(
     num_beams: int = Form(1),
     temperature: float = Form(0.0),
     repetition_penalty: float = Form(1.0),
+    job_id: Optional[str] = Form(None),
 ):
     enable_words = word_timestamps or (
         timestamp_granularities is not None and "word" in timestamp_granularities
     )
-    text, words, _, num_chunks, resolved_lang, active_model_id, audio_duration = await _run_transcription(
-        file,
-        model,
-        language,
-        transcript_mode,
-        punctuation,
-        enable_words,
-        resolution,
-        max_new_tokens,
-        num_beams,
-        temperature,
-        repetition_penalty,
-    )
+    resolved_job_id = _normalize_job_id(job_id)
+    try:
+        resolved_job_id, result = await _run_transcription(
+            request,
+            file,
+            model,
+            language,
+            transcript_mode,
+            punctuation,
+            enable_words,
+            resolution,
+            max_new_tokens,
+            num_beams,
+            temperature,
+            repetition_penalty,
+            raw_job_id=resolved_job_id,
+        )
+    except _JobAbortedError as exc:
+        return _aborted_response(resolved_job_id, exc)
+
+    text, words, _, num_chunks, resolved_lang, active_model_id, audio_duration, load_info = result
+    resp_headers = _build_response_headers(resolved_job_id, load_info)
 
     if response_format == "text":
-        return PlainTextResponse(content=text)
+        return PlainTextResponse(content=text, headers=resp_headers)
 
     if response_format == "json":
-        return {"text": text}
+        return JSONResponse(content={"text": text}, headers=resp_headers)
 
-    return {
+    payload = {
         "status": "success",
         "mode": "transcribe",
         "task": "transcribe",
         "model": active_model_id,
+        "device": load_info["device"],
         "filename": file.filename,
         "language": resolved_lang,
         "transcript_mode": transcript_mode,
@@ -952,46 +1521,60 @@ async def transcribe_v2_compatible(
         "text": text,
         "words": words,
     }
+    fallback_payload = _format_fallback_payload(load_info)
+    if fallback_payload:
+        payload["model_fallback"] = fallback_payload
+    return JSONResponse(content=payload, headers=resp_headers)
 
 
-@app.post("/align")
-async def forced_align_audio(
-    file: UploadFile = File(...),
-    transcript: str = Form(...),
-    model: Optional[str] = Form(None),
-    language: str = Form("auto"),
-    resolution: str = Form("10ms"),
+def _run_align_sync(
+    tmp_path: str,
+    filename: str,
+    transcript: str,
+    requested_model: Optional[str],
+    language: str,
+    resolution: str,
+    job_id: str,
+    abort_event: threading.Event,
 ):
-    active_model_id = _ensure_requested_model(model)
-    processor = ml_models.get("processor")
-    asr_model = ml_models.get("model")
-
-    if not processor or not asr_model:
-        raise HTTPException(status_code=503, detail="Model is not ready yet.")
-
-    if not transcript.strip():
-        raise HTTPException(status_code=400, detail="Reference transcript cannot be empty.")
-
-    suffix = os.path.splitext(file.filename or "audio.wav")[1] or ".wav"
-    tmp_path = None
     extra_wav_path = None
+    aborted = False
+    lock_acquired = False
 
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(await file.read())
-            tmp_path = tmp.name
+        _check_abort(abort_event, "upload")
+        _acquire_inference_lock(abort_event)
+        lock_acquired = True
+        _check_abort(abort_event, "model setup")
 
+        load_info = _ensure_requested_model(requested_model)
+        active_model_id = load_info["model"]
+        processor = ml_models.get("processor")
+        asr_model = ml_models.get("model")
+
+        if not processor or not asr_model:
+            raise HTTPException(status_code=503, detail="Model is not ready yet.")
+
+        _check_abort(abort_event, "audio decoding")
         decodable_path, extra_wav_path = _prepare_decodable_audio(tmp_path)
-        audio_duration = _get_audio_duration(decodable_path)
+        _check_abort(abort_event, "preprocessing")
 
+        audio_duration = _get_audio_duration(decodable_path)
         req_kwargs = _build_processor_kwargs(processor, language=language)
         inputs = processor.apply_transcription_request(decodable_path, **req_kwargs).to(
             asr_model.device, dtype=asr_model.dtype
         )
+        _check_abort(abort_event, "alignment encoder")
 
         with torch.inference_mode():
-            alignment_logits = _compute_alignment_logits(asr_model, inputs, resolution=resolution)
+            alignment_logits = _compute_alignment_logits(
+                asr_model,
+                inputs,
+                resolution=resolution,
+                abort_event=abort_event,
+            )
 
+        _check_abort(abort_event, "word timestamp alignment")
         resolved_lang = _resolve_language(processor, language, fallback_text=transcript)
         aligned_raw = _run_align_word_timestamps(
             processor,
@@ -1000,13 +1583,15 @@ async def forced_align_audio(
             inputs,
             resolved_lang,
         )
+        _check_abort(abort_event, "finalizing")
         words, unaligned_words, alignment_error = _normalize_aligned_result(aligned_raw)
 
-        return {
+        payload = {
             "status": "success",
             "mode": "align",
             "model": active_model_id,
-            "filename": file.filename,
+            "device": load_info["device"],
+            "filename": filename,
             "language": resolved_lang,
             "resolution": resolution,
             "duration": audio_duration,
@@ -1015,13 +1600,75 @@ async def forced_align_audio(
             "unaligned_words": unaligned_words,
             "alignment_error": alignment_error,
         }
+        fallback_payload = _format_fallback_payload(load_info)
+        if fallback_payload:
+            payload["model_fallback"] = fallback_payload
+        return payload, load_info
 
+    except _JobAbortedError:
+        aborted = True
+        _log(f"[ABORT] Alignment job {job_id} aborted ({filename}).")
+        raise
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        if extra_wav_path and os.path.exists(extra_wav_path):
-            os.remove(extra_wav_path)
-        if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        _remove_temp_file(extra_wav_path)
+        _remove_temp_file(tmp_path)
+        if aborted:
+            _cleanup_cuda_after_abort()
+        if lock_acquired:
+            _inference_lock.release()
+
+
+@app.post("/align")
+async def forced_align_audio(
+    request: Request,
+    file: UploadFile = File(...),
+    transcript: str = Form(...),
+    model: Optional[str] = Form(None),
+    language: str = Form("auto"),
+    resolution: str = Form("10ms"),
+    job_id: Optional[str] = Form(None),
+):
+    if not transcript.strip():
+        raise HTTPException(status_code=400, detail="Reference transcript cannot be empty.")
+
+    resolved_job_id = _normalize_job_id(job_id)
+    filename = file.filename or "audio.wav"
+    abort_event = _register_job(resolved_job_id, "align", filename)
+    suffix = os.path.splitext(filename)[1] or ".wav"
+    tmp_path = None
+    handed_off = False
+
+    try:
+        _check_abort(abort_event, "upload")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(await file.read())
+            tmp_path = tmp.name
+
+        _check_abort(abort_event, "upload")
+
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                _run_align_sync,
+                tmp_path,
+                filename,
+                transcript,
+                model,
+                language,
+                resolution,
+                resolved_job_id,
+                abort_event,
+            )
+        )
+        handed_off = True
+        payload, load_info = await _await_job_with_disconnect_watch(request, resolved_job_id, abort_event, task)
+        return JSONResponse(content=payload, headers=_build_response_headers(resolved_job_id, load_info))
+    except _JobAbortedError as exc:
+        return _aborted_response(resolved_job_id, exc)
+    finally:
+        if not handed_off:
+            _remove_temp_file(tmp_path)
+        _unregister_job(resolved_job_id)

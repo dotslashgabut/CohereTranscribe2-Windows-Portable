@@ -149,11 +149,13 @@ Base URL: `http://127.0.0.1:8000` (CORS enabled for all origins so local `file:/
 | :--- | :--- | :--- |
 | `GET` | `/` | Serves `index.html` (Local Studio UI). |
 | `GET` | `/sample` | Serves `cohere_local_api_sample.html` (API Sample Client). |
-| `GET` | `/health` | Returns readiness status, active device (`cuda`/`cpu`), active model, offline flag, and cache status for both models. |
-| `POST` | `/models/switch` | Thread-safe model swap in RAM/VRAM. JSON body: `{"model": "CohereLabs/cohere-transcribe-2.0"}` (aliases: `nano`, `2b`, `2.0`). |
+| `GET` | `/health` | Returns readiness status (`ready`/`loading`/`error`), active device (`cuda`/`cpu`), active model, offline flag, `active_jobs` count, `last_fallback`, `last_error`, and cache status for both models. |
+| `POST` | `/models/switch` | Thread-safe model swap in RAM/VRAM with automatic fallback to Nano (CUDA, then CPU) on failure. JSON body: `{"model": "CohereLabs/cohere-transcribe-2.0", "allow_fallback": true}` (aliases: `nano`, `2b`, `2.0`). |
 | `POST` | `/transcribe` | Multipart transcription returning full verbose JSON metadata including effective `params`. |
 | `POST` | `/v2/audio/transcriptions` | OpenAI/v2-compatible multipart transcription supporting `response_format` (`verbose_json`, `json`, `text`) and `timestamp_granularities[]`. |
 | `POST` | `/align` | Forced alignment mapping a user-supplied reference `transcript` onto an uploaded audio file. |
+| `POST` | `/abort` | Signals true server-side abort for a running job (`{"job_id": "..."}` JSON, `?job_id=...` query, or form field); omit `job_id` to abort all active jobs. |
+| `GET` | `/jobs` | Lists currently active transcription/alignment jobs (`job_id`, `mode`, `filename`, `elapsed_sec`, `abort_requested`). |
 
 ### Common Multipart Form Parameters
 
@@ -173,6 +175,7 @@ Base URL: `http://127.0.0.1:8000` (CORS enabled for all origins so local `file:/
 | `response_format` | `verbose_json` | `/v2/audio/transcriptions` only: `verbose_json`, `json`, or `text`. |
 | `timestamp_granularities[]` | *(optional)* | `/v2/audio/transcriptions` only: pass `word` to enable word timestamps. |
 | `transcript` | *(required on `/align`)* | Exact reference transcript or lyrics text to align. |
+| `job_id` | Auto-generated | Optional client-supplied ID (also returned in `X-Job-Id` header) used with `POST /abort` to stop a specific job. |
 
 ### Example `curl` Requests
 
@@ -197,6 +200,13 @@ curl -X POST "http://127.0.0.1:8000/align" \
   -F "resolution=10ms" \
   -F "transcript=First line of lyrics
 Second line of lyrics"
+```
+
+**Abort active job (or omit body to abort all):**
+```bash
+curl -X POST "http://127.0.0.1:8000/abort" \
+  -H "Content-Type: application/json" \
+  -d "{\"job_id\": \"your_job_id\"}"
 ```
 
 **Switch active model:**

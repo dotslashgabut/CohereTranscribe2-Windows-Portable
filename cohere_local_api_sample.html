@@ -38,6 +38,8 @@
       --ok-bg: rgba(74, 222, 128, 0.09);
       --ok-border: rgba(74, 222, 128, 0.24);
       --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.09);
+      --warn-border: rgba(251, 191, 36, 0.25);
       --err: #f87171;
       --err-bg: rgba(248, 113, 113, 0.09);
       --err-border: rgba(248, 113, 113, 0.25);
@@ -66,6 +68,8 @@
       --ok-bg: rgba(21, 128, 61, 0.08);
       --ok-border: rgba(21, 128, 61, 0.22);
       --warn: #a16207;
+      --warn-bg: rgba(161, 98, 7, 0.08);
+      --warn-border: rgba(161, 98, 7, 0.24);
       --err: #b91c1c;
       --err-bg: rgba(185, 28, 28, 0.08);
       --err-border: rgba(185, 28, 28, 0.24);
@@ -367,6 +371,7 @@
     }
     button.btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
     button.btn.danger { color: var(--err); border-color: var(--err-border); background: var(--err-bg); }
+    button.btn.danger:disabled { color: var(--text-muted); border-color: var(--border); background: var(--inset); opacity: 0.45; }
     button.btn.sm { padding: 4px 8px; font-size: 11.5px; }
     button.btn.xs { padding: 4px 8px; font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
@@ -387,6 +392,7 @@
       min-height: 32px;
     }
     .status-line.err { border-color: var(--err-border); background: var(--err-bg); color: var(--err); }
+    .status-line.warn { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn); }
     .status-line.ok { border-color: var(--ok-border); background: var(--ok-bg); color: var(--text); }
 
     /* Stats bar */
@@ -528,6 +534,7 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
     .toast.err { border-color: rgba(248, 113, 113, 0.5); color: #fca5a5; }
+    .toast.warn { border-color: var(--warn-border); color: var(--warn); }
   </style>
 </head>
 <body>
@@ -698,7 +705,7 @@
 
           <div class="actions">
             <button type="button" class="btn primary" id="btnRun">Run Transcription</button>
-            <button type="button" class="btn danger hidden" id="btnCancel">Cancel</button>
+            <button type="button" class="btn danger" id="btnCancel" disabled title="Abort active transcription or alignment on the server">Abort</button>
           </div>
           <div class="status-line" id="statusLine">
             <span id="reqStatus">Ready. Press Ctrl+Enter to run.</span>
@@ -793,6 +800,9 @@
     let lastApiResult = null;
     let wordSpans = [];
     let abortCtrl = null;
+    let activeJobId = null;
+    let abortRequested = false;
+    let abortFallbackTimer = null;
     let timerInterval = null;
     let toastTimeout = null;
 
@@ -814,12 +824,13 @@
       syncThemeBtn();
     });
 
-    function showToast(message, isError = false) {
+    function showToast(message, variant = false, durationMs = 2400) {
       const el = $("toast");
       el.textContent = message;
-      el.className = "toast show" + (isError ? " err" : "");
+      const cls = variant === "warn" ? " warn" : variant ? " err" : "";
+      el.className = "toast show" + cls;
       clearTimeout(toastTimeout);
-      toastTimeout = setTimeout(() => { el.className = "toast"; }, 2400);
+      toastTimeout = setTimeout(() => { el.className = "toast"; }, durationMs);
     }
 
     async function copyTextSafe(text, label = "Copied") {
@@ -860,7 +871,8 @@
 
     function setStatus(msg, state = "idle") {
       $("reqStatus").textContent = msg;
-      $("statusLine").className = "status-line" + (state === "err" ? " err" : state === "ok" ? " ok" : "");
+      const cls = state === "err" ? " err" : state === "warn" ? " warn" : state === "ok" ? " ok" : "";
+      $("statusLine").className = "status-line" + cls;
     }
 
     function startTimer() {
@@ -950,12 +962,25 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Health check failed");
 
-        const shortModel = (data.model || "").split("/").pop();
-        const netLabel = data.offline ? "Offline" : "Online";
-        $("statusDot").className = "dot ok";
-        $("healthBtn").className = "pill ok";
-        $("statusLabel").textContent = `${netLabel} · ${shortModel} (${data.device})`;
-        if (data.model) $("modelId").value = data.model;
+        if (data.status === "ready") {
+          const shortModel = (data.model || "").split("/").pop();
+          const netLabel = data.offline ? "Offline" : "Online";
+          $("statusDot").className = "dot ok";
+          $("healthBtn").className = "pill ok";
+          $("statusLabel").textContent = `${netLabel} · ${shortModel} (${data.device})`;
+          if (data.model) {
+            $("modelId").value = data.model;
+            updateCurlPreview();
+          }
+        } else if (data.status === "error") {
+          $("statusDot").className = "dot err";
+          $("healthBtn").className = "pill err";
+          $("statusLabel").textContent = "Model Error (retry)";
+        } else {
+          $("statusDot").className = "dot busy";
+          $("healthBtn").className = "pill";
+          $("statusLabel").textContent = "Loading Model...";
+        }
       } catch (_) {
         $("statusDot").className = "dot err";
         $("healthBtn").className = "pill err";
@@ -977,17 +1002,30 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model: targetModel }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         $("jsonOut").textContent = JSON.stringify(data, null, 2);
         if (!res.ok) throw new Error(data.detail || "Model switch failed");
 
         const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-        setStatus(`Loaded ${data.model.split("/").pop()} on ${data.device} (${elapsed}s).`, "ok");
-        showToast("Model switched.");
+        if (data.fallback_used) {
+          if (data.model) {
+            $("modelId").value = data.model;
+            updateCurlPreview();
+          }
+          const reqName = (data.requested_model || targetModel).split("/").pop();
+          const actName = (data.model || "").split("/").pop();
+          const fbMsg = `Failed to load ${reqName} — auto-switched to ${actName} on ${data.device} (${elapsed}s).`;
+          setStatus(fbMsg, "warn");
+          showToast(fbMsg, "warn", 5000);
+        } else {
+          setStatus(`Loaded ${data.model.split("/").pop()} on ${data.device} (${elapsed}s).`, "ok");
+          showToast("Model switched.");
+        }
         await checkApiHealth();
       } catch (err) {
         setStatus(`Error: ${err.message}`, "err");
-        showToast(err.message, true);
+        showToast(err.message, true, 4600);
+        await checkApiHealth();
       } finally {
         stopTimer();
         $("btnSwitchModel").disabled = false;
@@ -1008,9 +1046,19 @@
 
       if (abortCtrl) abortCtrl.abort();
       abortCtrl = new AbortController();
+      const jobId = (window.crypto && typeof window.crypto.randomUUID === "function")
+        ? window.crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      activeJobId = jobId;
+      abortRequested = false;
+      if (abortFallbackTimer) {
+        clearTimeout(abortFallbackTimer);
+        abortFallbackTimer = null;
+      }
 
       const form = new FormData();
       form.append("file", currentFile);
+      form.append("job_id", jobId);
       form.append("model", $("modelId").value);
       form.append("language", $("langSelect").value);
       form.append("resolution", $("resSelect").value);
@@ -1031,7 +1079,8 @@
       }
 
       $("btnRun").disabled = true;
-      $("btnCancel").classList.remove("hidden");
+      $("btnCancel").disabled = false;
+      $("btnCancel").textContent = "Abort";
       setStatus(mode === "transcribe" ? "Uploading & transcribing..." : "Running forced alignment...");
       const t0 = startTimer();
 
@@ -1046,10 +1095,20 @@
         let data;
         if (contentType.includes("application/json")) {
           data = await res.json();
+          if (res.status === 499 || data.status === "aborted") {
+            setStatus("Request aborted.");
+            showToast("Aborted.");
+            return;
+          }
           $("jsonOut").textContent = JSON.stringify(data, null, 2);
           if (!res.ok) throw new Error(data.detail || "Request failed");
         } else {
           const textBody = await res.text();
+          if (res.status === 499) {
+            setStatus("Request aborted.");
+            showToast("Aborted.");
+            return;
+          }
           if (!res.ok) throw new Error(textBody || "Request failed");
           $("jsonOut").textContent = textBody;
           data = {
@@ -1063,31 +1122,85 @@
           };
         }
 
+        const headerFallback = res.headers.get("X-Model-Fallback") === "1";
+        const headerModel = res.headers.get("X-Model-Used");
+        if (headerModel && (!data.model || headerFallback)) {
+          data.model = headerModel;
+        }
         lastApiResult = data;
         const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
         updateStats(data, elapsed);
         renderTranscript(data);
         updateLineCountHint();
-        setStatus(
-          mode === "transcribe"
-            ? `Transcription completed in ${elapsed}s.`
-            : `Aligned ${(data.words || []).length} words in ${elapsed}s.`,
-          "ok"
-        );
-        showToast("Completed.");
+        if (data.model_fallback || headerFallback) {
+          const fbModel = (data.model_fallback && data.model_fallback.fallback_model) || headerModel || data.model;
+          const fbDevice = (data.model_fallback && data.model_fallback.device) || data.device || "";
+          if (fbModel) {
+            $("modelId").value = fbModel;
+            updateCurlPreview();
+          }
+          const fbName = (fbModel || "").split("/").pop();
+          const baseMsg = mode === "transcribe"
+            ? `Transcription completed in ${elapsed}s`
+            : `Aligned ${(data.words || []).length} words in ${elapsed}s`;
+          const fbMsg = `${baseMsg} (auto-fallback to ${fbName}${fbDevice ? " on " + fbDevice : ""}).`;
+          setStatus(fbMsg, "warn");
+          showToast(fbMsg, "warn", 5000);
+          checkApiHealth();
+        } else {
+          setStatus(
+            mode === "transcribe"
+              ? `Transcription completed in ${elapsed}s.`
+              : `Aligned ${(data.words || []).length} words in ${elapsed}s.`,
+            "ok"
+          );
+          showToast("Completed.");
+        }
       } catch (err) {
         if (err.name === "AbortError") {
-          setStatus("Request cancelled.");
-          showToast("Cancelled.");
+          setStatus("Request aborted.");
+          showToast("Aborted.");
         } else {
           setStatus(`Error: ${err.message}`, "err");
           showToast(err.message, true);
         }
       } finally {
         stopTimer();
+        if (abortFallbackTimer) {
+          clearTimeout(abortFallbackTimer);
+          abortFallbackTimer = null;
+        }
         abortCtrl = null;
+        activeJobId = null;
+        abortRequested = false;
         $("btnRun").disabled = false;
-        $("btnCancel").classList.add("hidden");
+        $("btnCancel").disabled = true;
+        $("btnCancel").textContent = "Abort";
+      }
+    }
+
+    async function abortActiveRequest() {
+      if (!activeJobId || abortRequested) return;
+      abortRequested = true;
+      const jobId = activeJobId;
+      $("btnCancel").disabled = true;
+      $("btnCancel").textContent = "Aborting...";
+      setStatus("Aborting job on server...");
+
+      if (abortFallbackTimer) clearTimeout(abortFallbackTimer);
+      abortFallbackTimer = setTimeout(() => {
+        if (abortCtrl) abortCtrl.abort();
+      }, 4000);
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/abort`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_id: jobId }),
+        });
+        if (!res.ok && abortCtrl) abortCtrl.abort();
+      } catch {
+        if (abortCtrl) abortCtrl.abort();
       }
     }
 
@@ -1639,7 +1752,7 @@ ${bodyContent}
     $("apiUrl").addEventListener("change", () => { checkApiHealth(); updateCurlPreview(); });
     $("btnSwitchModel").addEventListener("click", switchModel);
     $("btnRun").addEventListener("click", runRequest);
-    $("btnCancel").addEventListener("click", () => abortCtrl && abortCtrl.abort());
+    $("btnCancel").addEventListener("click", abortActiveRequest);
 
     $("tabTranscribe").addEventListener("click", () => setMode("transcribe"));
     $("tabAlign").addEventListener("click", () => setMode("align"));

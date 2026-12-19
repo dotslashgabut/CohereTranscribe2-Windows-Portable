@@ -15,7 +15,7 @@ if "%COHERE_DEFAULT_MODEL%"=="" set COHERE_DEFAULT_MODEL=CohereLabs/cohere-trans
 if not "%~1"=="" set COHERE_DEFAULT_MODEL=%~1
 
 echo ========================================================
-echo  Cohere Transcribe 2 - Portable Local Server (v17)
+echo  Cohere Transcribe 2 - Portable Local Server
 echo  Main Model  : %COHERE_DEFAULT_MODEL%
 echo  Python      : %~dp0python\python.exe
 echo  Model Cache : %HF_HOME%
