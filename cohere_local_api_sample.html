@@ -246,6 +246,66 @@
     .dropzone-main { font-size: 13px; font-weight: 600; color: var(--text); }
     .dropzone-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; }
 
+    /* Microphone Recorder */
+    .mic-controls {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mic-btn {
+      width: 100%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--inset);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.14s, background 0.14s, color 0.14s;
+    }
+    .mic-btn:hover {
+      border-color: var(--focus);
+      background: var(--elevated);
+    }
+    .mic-btn.recording {
+      border-color: var(--err);
+      background: var(--err-bg);
+      color: var(--err);
+    }
+    .mic-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--err);
+      display: none;
+    }
+    .mic-btn.recording .mic-dot {
+      display: inline-block;
+      animation: micPulse 1.1s ease-in-out infinite;
+    }
+    .mic-btn.recording .mic-icon {
+      display: none;
+    }
+    @keyframes micPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+    .mic-status {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      text-align: center;
+      min-height: 14px;
+    }
+    .mic-status.error {
+      color: var(--err);
+    }
+
     .file-meta {
       display: flex;
       align-items: center;
@@ -626,6 +686,20 @@
           <div class="dropzone" id="dropzone" role="button" tabindex="0">
             <div class="dropzone-main">Drop audio file here or click to browse</div>
             <div class="dropzone-sub">WAV · FLAC · OGG · M4A · MP3 · AAC · MP4 · WEBM</div>
+          </div>
+
+          <div class="mic-controls" id="micControls">
+            <button type="button" class="mic-btn" id="micRecordBtn" aria-label="Record from microphone">
+              <span class="mic-dot" aria-hidden="true"></span>
+              <svg class="mic-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" y1="19" x2="12" y2="23"></line>
+                <line x1="8" y1="23" x2="16" y2="23"></line>
+              </svg>
+              <span id="micRecordLabel">Record from Microphone</span>
+            </button>
+            <div class="mic-status" id="micStatus" role="status" aria-live="polite"></div>
           </div>
 
           <div class="file-meta hidden" id="fileMeta">
@@ -1014,6 +1088,7 @@
       $("fileName").textContent = file.name;
       $("fileSize").textContent = formatBytes(file.size);
       $("fileMeta").classList.remove("hidden");
+      if ($("micControls")) $("micControls").classList.add("hidden");
       $("playerWrap").classList.remove("hidden");
       updateCurlPreview();
     }
@@ -1028,6 +1103,7 @@
       $("player").removeAttribute("src");
       $("player").load();
       $("fileMeta").classList.add("hidden");
+      if ($("micControls")) $("micControls").classList.remove("hidden");
       $("playerWrap").classList.add("hidden");
       $("timeReadout").textContent = "00:00.0 / 00:00.0";
       updateCurlPreview();
@@ -1994,6 +2070,106 @@ ${bodyContent}
     });
     $("audioInput").addEventListener("change", () => setAudioFile($("audioInput").files[0]));
     $("btnClearFile").addEventListener("click", clearAudioFile);
+
+    // Microphone Recording (MediaRecorder API)
+    let mediaRecorder = null;
+    let micStream = null;
+    let micChunks = [];
+    let micTimerInterval = null;
+    let micStartTime = 0;
+
+    function formatMicTimer(sec) {
+      const s = Math.floor(sec % 60);
+      const m = Math.floor(sec / 60);
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function stopMicStream() {
+      if (micTimerInterval) {
+        clearInterval(micTimerInterval);
+        micTimerInterval = null;
+      }
+      if (micStream) {
+        micStream.getTracks().forEach((t) => t.stop());
+        micStream = null;
+      }
+      const btn = $("micRecordBtn");
+      const label = $("micRecordLabel");
+      if (btn) btn.classList.remove("recording");
+      if (label) label.textContent = "Record from Microphone";
+    }
+
+    const micBtnEl = $("micRecordBtn");
+    if (micBtnEl) {
+      micBtnEl.addEventListener("click", async () => {
+        const statusEl = $("micStatus");
+        const labelEl = $("micRecordLabel");
+
+        if (mediaRecorder && mediaRecorder.state === "recording") {
+          mediaRecorder.stop();
+          return;
+        }
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          statusEl.textContent = "Microphone API not available (use http://localhost or HTTPS).";
+          statusEl.classList.add("error");
+          return;
+        }
+
+        try {
+          statusEl.classList.remove("error");
+          statusEl.textContent = "Requesting microphone access...";
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          micChunks = [];
+
+          const preferredTypes = [
+            "audio/webm;codecs=opus",
+            "audio/webm",
+            "audio/ogg;codecs=opus",
+            "audio/mp4"
+          ];
+          const mimeType = preferredTypes.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+          mediaRecorder = mimeType ? new MediaRecorder(micStream, { mimeType }) : new MediaRecorder(micStream);
+
+          mediaRecorder.ondataavailable = (evt) => {
+            if (evt.data && evt.data.size > 0) micChunks.push(evt.data);
+          };
+
+          mediaRecorder.onstop = () => {
+            const actualMime = (mediaRecorder && mediaRecorder.mimeType) || "audio/webm";
+            const ext = actualMime.includes("ogg") ? "ogg" : actualMime.includes("mp4") ? "m4a" : "webm";
+            const blob = new Blob(micChunks, { type: actualMime });
+            const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+            const recordedFile = new File([blob], `mic-recording-${timestamp}.${ext}`, { type: actualMime });
+
+            try {
+              const dt = new DataTransfer();
+              dt.items.add(recordedFile);
+              $("audioInput").files = dt.files;
+            } catch (_) {}
+            setAudioFile(recordedFile);
+
+            statusEl.textContent = "";
+            stopMicStream();
+          };
+
+          mediaRecorder.start(250);
+          micStartTime = Date.now();
+          micBtnEl.classList.add("recording");
+          labelEl.textContent = "Stop Recording (00:00)";
+          statusEl.textContent = "Recording... click again to stop.";
+
+          micTimerInterval = setInterval(() => {
+            const elapsed = (Date.now() - micStartTime) / 1000;
+            labelEl.textContent = `Stop Recording (${formatMicTimer(elapsed)})`;
+          }, 500);
+        } catch (err) {
+          stopMicStream();
+          statusEl.classList.add("error");
+          statusEl.textContent = `Microphone error: ${err.message || err.name}`;
+        }
+      });
+    }
 
     // Playback sync
     $("speedSelect").addEventListener("change", () => {
