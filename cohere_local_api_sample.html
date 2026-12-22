@@ -925,6 +925,7 @@
     let mode = "transcribe"; // "transcribe" | "align"
     let currentFile = null;
     let currentObjectUrl = null;
+    let knownDurationSec = 0;
     let lastApiResult = null;
     let wordSpans = [];
     let abortCtrl = null;
@@ -1020,7 +1021,8 @@
     }
 
     function fmtShortClock(sec) {
-      const s = Math.max(0, sec || 0);
+      if (!Number.isFinite(sec) || sec < 0) return "--:--";
+      const s = sec;
       const m = Math.floor(s / 60);
       const r = (s % 60).toFixed(1).padStart(4, "0");
       return `${String(m).padStart(2, "0")}:${r}`;
@@ -1077,9 +1079,10 @@
     }
 
     // Audio file selection & drag-and-drop
-    function setAudioFile(file) {
+    function setAudioFile(file, fallbackDurationSec = 0) {
       if (!file) return;
       currentFile = file;
+      knownDurationSec = Number.isFinite(fallbackDurationSec) && fallbackDurationSec > 0 ? fallbackDurationSec : 0;
       if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
       currentObjectUrl = URL.createObjectURL(file);
 
@@ -1095,6 +1098,7 @@
 
     function clearAudioFile() {
       currentFile = null;
+      knownDurationSec = 0;
       $("audioInput").value = "";
       if (currentObjectUrl) {
         URL.revokeObjectURL(currentObjectUrl);
@@ -2147,7 +2151,8 @@ ${bodyContent}
               dt.items.add(recordedFile);
               $("audioInput").files = dt.files;
             } catch (_) {}
-            setAudioFile(recordedFile);
+            const recDurationSec = micStartTime ? Math.max(0, (Date.now() - micStartTime) / 1000) : 0;
+            setAudioFile(recordedFile, recDurationSec);
 
             statusEl.textContent = "";
             stopMicStream();
@@ -2175,8 +2180,14 @@ ${bodyContent}
     $("speedSelect").addEventListener("change", () => {
       $("player").playbackRate = parseFloat($("speedSelect").value) || 1;
     });
+    function getPlayerDuration() {
+      const d = $("player").duration;
+      if (Number.isFinite(d) && d > 0) return d;
+      if (knownDurationSec > 0) return knownDurationSec;
+      return NaN;
+    }
     $("player").addEventListener("loadedmetadata", () => {
-      $("timeReadout").textContent = `${fmtShortClock($("player").currentTime)} / ${fmtShortClock($("player").duration)}`;
+      $("timeReadout").textContent = `${fmtShortClock($("player").currentTime)} / ${fmtShortClock(getPlayerDuration())}`;
     });
     // Word highlight sync: per-frame loop while playing (timeupdate only fires ~4x/sec and skips short words)
     let hlActiveIdx = -1;
@@ -2235,7 +2246,7 @@ ${bodyContent}
 
     function hlTick() {
       const p = $("player");
-      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(p.duration)}`;
+      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(getPlayerDuration())}`;
       syncHighlight(p.currentTime, true);
       if (!p.paused && !p.ended) hlRafId = requestAnimationFrame(hlTick);
     }
@@ -2245,13 +2256,13 @@ ${bodyContent}
     $("player").addEventListener("ended", () => { cancelAnimationFrame(hlRafId); syncHighlight($("player").currentTime, false); });
     $("player").addEventListener("seeked", () => {
       const p = $("player");
-      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(p.duration)}`;
+      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(getPlayerDuration())}`;
       syncHighlight(p.currentTime, true);
     });
     // Fallback for throttled background tabs where requestAnimationFrame pauses
     $("player").addEventListener("timeupdate", () => {
       const p = $("player");
-      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(p.duration)}`;
+      $("timeReadout").textContent = `${fmtShortClock(p.currentTime)} / ${fmtShortClock(getPlayerDuration())}`;
       if (document.hidden || p.paused) syncHighlight(p.currentTime, !p.paused);
     });
 

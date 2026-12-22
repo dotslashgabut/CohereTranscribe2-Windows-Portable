@@ -2387,7 +2387,8 @@
       return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
     }
 
-    function applySelectedFile(file) {
+    function applySelectedFile(file, fallbackDurationSec = 0) {
+      knownDurationSec = Number.isFinite(fallbackDurationSec) && fallbackDurationSec > 0 ? fallbackDurationSec : 0;
       if (!file) {
         if (activeAudioUrl) {
           URL.revokeObjectURL(activeAudioUrl);
@@ -2464,6 +2465,7 @@
     let micChunks = [];
     let micTimerInterval = null;
     let micStartTime = 0;
+    let knownDurationSec = 0;
 
     function formatMicTimer(sec) {
       const s = Math.floor(sec % 60);
@@ -2535,7 +2537,8 @@
             const dt = new DataTransfer();
             dt.items.add(recordedFile);
             els.audioFile.files = dt.files;
-            applySelectedFile(recordedFile);
+            const recDurationSec = micStartTime ? Math.max(0, (Date.now() - micStartTime) / 1000) : 0;
+            applySelectedFile(recordedFile, recDurationSec);
 
             els.micStatus.textContent = "";
             stopMicStream();
@@ -2560,12 +2563,20 @@
     }
 
     function formatReadout(sec) {
-      const totalMs = Math.round(Math.max(0, sec || 0) * 1000);
+      if (!Number.isFinite(sec) || sec < 0) return "--:--.---";
+      const totalMs = Math.round(sec * 1000);
       const ms = totalMs % 1000;
       const totalSec = Math.floor(totalMs / 1000);
       const s = totalSec % 60;
       const m = Math.floor(totalSec / 60);
       return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
+    }
+
+    function getAudioDuration() {
+      const d = els.audioPreview.duration;
+      if (Number.isFinite(d) && d > 0) return d;
+      if (knownDurationSec > 0) return knownDurationSec;
+      return NaN;
     }
 
     function updateScrubberUI(t, dur) {
@@ -2579,7 +2590,7 @@
 
     function updateSyncHighlight() {
       const t = els.audioPreview.currentTime || 0;
-      const dur = els.audioPreview.duration || 0;
+      const dur = getAudioDuration() || 0;
       updateScrubberUI(t, dur);
 
       let activeEl = null;
@@ -2608,7 +2619,7 @@
     }
 
     els.audioPreview.addEventListener("loadedmetadata", () => {
-      const dur = els.audioPreview.duration || 0;
+      const dur = getAudioDuration() || 0;
       els.scrubberInput.max = dur;
       els.durationLabel.textContent = formatReadout(dur);
       const file = els.audioFile.files[0];
@@ -2642,7 +2653,7 @@
     els.scrubberInput.addEventListener("input", () => {
       isScrubbing = true;
       const val = parseFloat(els.scrubberInput.value) || 0;
-      const dur = els.audioPreview.duration || 0;
+      const dur = getAudioDuration() || 0;
       updateScrubberUI(val, dur);
     });
 
@@ -2663,7 +2674,7 @@
       els.audioPreview.currentTime = Math.max(0, (els.audioPreview.currentTime || 0) - 2);
     });
     els.skipFwdBtn.addEventListener("click", () => {
-      els.audioPreview.currentTime = Math.min(els.audioPreview.duration || 0, (els.audioPreview.currentTime || 0) + 2);
+      els.audioPreview.currentTime = Math.min(getAudioDuration() || 0, (els.audioPreview.currentTime || 0) + 2);
     });
     els.speedSelect.addEventListener("change", () => {
       els.audioPreview.playbackRate = parseFloat(els.speedSelect.value) || 1;
@@ -2687,7 +2698,7 @@
         els.audioPreview.currentTime = Math.max(0, (els.audioPreview.currentTime || 0) - 2);
       } else if (e.code === "ArrowRight") {
         e.preventDefault();
-        els.audioPreview.currentTime = Math.min(els.audioPreview.duration || 0, (els.audioPreview.currentTime || 0) + 2);
+        els.audioPreview.currentTime = Math.min(getAudioDuration() || 0, (els.audioPreview.currentTime || 0) + 2);
       }
     });
 
@@ -3014,9 +3025,9 @@
         loadedFile &&
         data &&
         loadedFile.name === data.filename &&
-        Number.isFinite(els.audioPreview.duration) &&
-        els.audioPreview.duration > 0
-      ) ? els.audioPreview.duration : 0;
+        Number.isFinite(getAudioDuration()) &&
+        getAudioDuration() > 0
+      ) ? getAudioDuration() : 0;
       return Math.max(apiDur, playerDur);
     }
 
