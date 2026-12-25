@@ -14,6 +14,10 @@ set HF_HUB_DISABLE_TELEMETRY=1
 if "%COHERE_DEFAULT_MODEL%"=="" set COHERE_DEFAULT_MODEL=CohereLabs/cohere-transcribe-2.0-nano
 if not "%~1"=="" set COHERE_DEFAULT_MODEL=%~1
 
+:: Optional: allow online web origins (e.g. GitHub Pages) to call this local API via CORS
+:: Origin only (no path or trailing slash); comma-separate multiple origins.
+:: set "COHERE_CORS_ORIGINS=https://yourname.github.io"
+
 echo ========================================================
 echo  Cohere Transcribe 2 - Portable Local Server
 echo  Main Model  : %COHERE_DEFAULT_MODEL%

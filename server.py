@@ -1258,15 +1258,41 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Cohere Transcribe 2 Local API", lifespan=lifespan)
 
-# Enable CORS so local index.html (file:// or localhost) can access this API
+# Enable CORS for localhost, file:// (Origin: null), and optional COHERE_CORS_ORIGINS
+# (comma-separated origins, e.g. "https://yourname.github.io" — origin only, no path/trailing slash).
+_cohere_cors_origins = ["null"] + [
+    origin.strip().rstrip("/")
+    for origin in os.environ.get("COHERE_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cohere_cors_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Job-Id", "X-Model-Used", "X-Model-Fallback", "X-Model-Fallback-Type"],
 )
+
+
+# Added after CORSMiddleware so it wraps outside it and decorates OPTIONS preflight responses.
+@app.middleware("http")
+async def _allow_private_network(request: Request, call_next):
+    response = await call_next(request)
+    if (
+        request.headers.get("access-control-request-private-network") == "true"
+        and response.headers.get("access-control-allow-origin")
+    ):
+        response.headers["Access-Control-Allow-Private-Network"] = "true"
+        vary = response.headers.get("Vary", "")
+        if "Access-Control-Request-Private-Network" not in vary:
+            response.headers["Vary"] = (
+                f"{vary}, Access-Control-Request-Private-Network"
+                if vary
+                else "Access-Control-Request-Private-Network"
+            )
+    return response
 
 
 class SwitchModelRequest(BaseModel):

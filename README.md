@@ -141,7 +141,7 @@ Files readable natively by `libsoundfile` (`.wav`, `.flac`, `.ogg`) are passed s
 
 ## Local API Reference
 
-Base URL: `http://127.0.0.1:8000` (CORS enabled for all origins so local `file://` apps can call the API directly).
+Base URL: `http://127.0.0.1:8000` (CORS enabled for `localhost` / `127.0.0.1` on any port, `file://` (`Origin: null`), and any origins set via `COHERE_CORS_ORIGINS`).
 
 ### Endpoints
 
@@ -245,6 +245,7 @@ curl -X POST "http://127.0.0.1:8000/models/switch" \
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `COHERE_DEFAULT_MODEL` | `CohereLabs/cohere-transcribe-2.0-nano` | Startup model (`nano`, `2b`, `2.0`, or full HF repo ID; case-insensitive). |
+| `COHERE_CORS_ORIGINS` | Empty | Optional comma-separated extra browser origins allowed by CORS (origin only, no path or trailing slash; e.g. `https://yourname.github.io`). |
 | `HF_HOME` | `%~dp0models` | Portable Hugging Face cache directory. |
 | `TORCH_HOME` | `%~dp0models\torch` | Portable PyTorch cache directory. |
 | `HF_HUB_OFFLINE` | Auto-detected | Set to `1` to force offline mode immediately with zero network probe. |
@@ -254,6 +255,26 @@ curl -X POST "http://127.0.0.1:8000/models/switch" \
 | `COHERE_SKIP_LOAD_PROBE` | `0` | Set to `1` to bypass the isolated subprocess memory probe before loading 2B (only recommended on high-RAM PCs). |
 | `COHERE_MIN_POST_LOAD_COMMIT_MB` | `768` | Minimum Windows commit memory (MB) that must remain free after test-loading 2B inside the probe subprocess. |
 | `COHERE_MIN_POST_LOAD_VRAM_MB` | `384` | Minimum CUDA VRAM (MB) that must remain free after test-loading 2B inside the probe subprocess. |
+
+---
+
+## Calling the API from an Online Web Page (CORS / GitHub Pages)
+
+By default, `server.py` allows browser requests from `http(s)://localhost:*`, `http(s)://127.0.0.1:*`, and `file://` (`Origin: null`) with `allow_credentials=False`. Arbitrary public websites are blocked unless explicitly allow-listed.
+
+To allow an HTTPS web app such as GitHub Pages on the same PC to call `http://127.0.0.1:8000`:
+
+1. Uncomment and set `COHERE_CORS_ORIGINS` in `start.bat` (use the **origin only** — no repo path or trailing slash; comma-separate multiple origins):
+   ```bat
+   set "COHERE_CORS_ORIGINS=https://yourname.github.io"
+   ```
+2. Restart `start.bat` and set the web app's Cohere API URL to `http://127.0.0.1:8000`.
+
+**Browser notes:**
+* The server responds with `Access-Control-Allow-Private-Network: true` (and updates `Vary`) when an allowed origin sends `Access-Control-Request-Private-Network: true` during preflight.
+* Chrome/Edge may show a Local Network Access permission prompt the first time an HTTPS site calls `http://127.0.0.1`.
+* `127.0.0.1` always refers to the visitor's own PC. Safari often blocks `https://` → `http://127.0.0.1`; for cross-browser HTTPS access, run a tunnel (e.g. `cloudflared tunnel --url http://127.0.0.1:8000`).
+* CORS is not authentication—only add origins you trust.
 
 ---
 
